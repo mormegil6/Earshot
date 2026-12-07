@@ -41,12 +41,15 @@
 # of the publish; -rw_timeout bounds it if the stream stalls first.
 #
 # usage, from the exec line:
-#   rtmp-transcode.sh <publish name> <dash name> <keep-alive codec> [FFMPEG_FLAGS...]
+#   rtmp-transcode.sh name=<publish name> <dash name> <keep-alive codec> [FFMPEG_FLAGS...]
 # nginx-rtmp splits the line on whitespace, so FFMPEG_FLAGS arrives as
 # separate arguments, exactly as the inline ffmpeg line used to receive it.
 # The publish name is network-derived and attacker-controlled: it is used only
 # inside the rtmp:// input URL, never in a path (the comment above the exec
 # line in nginx-no-ssl.conf says why that is safe and the output path is not).
+# It arrives behind a literal name= so that the argument never starts with
+# '<' or '>', which nginx-rtmp would read as a redirection (same comment); the
+# prefix is stripped below. A bare name, without it, is taken as it is.
 #
 # Option order is the inline line's, and it matters: ${FFMPEG_FLAGS} comes
 # after the programme's -b:a:0, so a -b:a there still overrides the rate, and
@@ -57,7 +60,7 @@ set -u
 # without this line the script cannot find ffmpeg at all.
 PATH=/usr/local/bin:/usr/bin:/bin
 export PATH
-name=$1 dash=$2 keepalive=$3
+name=${1#name=} dash=$2 keepalive=$3
 shift 3
 # Test hooks (never set under nginx-rtmp, which starts this with an empty
 # environment): read from another URL or file, write the DASH output elsewhere.
