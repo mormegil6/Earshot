@@ -54,6 +54,10 @@
 # Option order is the inline line's, and it matters: ${FFMPEG_FLAGS} comes
 # after the programme's -b:a:0, so a -b:a there still overrides the rate, and
 # before the keep-alive's options, so it cannot inflate the silent track.
+#
+# -utc_timing_url /time writes the manifest's UTCTiming element, the clock a
+# live player sets itself by; nginx answers /time (nginx.conf). It sits before
+# ${FFMPEG_FLAGS} too, so a -utc_timing_url there replaces it.
 set -u
 # nginx-rtmp starts exec'd programs with an empty environment, and the shell's
 # fallback search path has no /usr/local/bin, where this image keeps ffmpeg:
@@ -81,5 +85,5 @@ echo "rtmp-transcode: $why, programme at $rate" >&2
 exec ffmpeg -analyzeduration 10M -i "$src" -f lavfi -i anullsrc=r=48000:cl=stereo \
     -map 0:v:0 -map 0:a:0 -map 1:a:0 -strict -2 \
     -c:a:0 libopus -mapping_family:a:0 255 -b:a:0 "$rate" -shortest \
-    "$@" -c:a:1 "$keepalive" -b:a:1 8k -ac:a:1 2 \
+    -utc_timing_url /time "$@" -c:a:1 "$keepalive" -b:a:1 8k -ac:a:1 2 \
     -f dash "$outdir/$dash.mpd"
