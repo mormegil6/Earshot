@@ -95,6 +95,39 @@ else
 	  /etc/nginx/nginx-no-ssl.conf.template > /etc/nginx/nginx.conf
 fi
 
+# The transcoders' shared log. BOTH root (this script, before nginx starts
+# and drops privilege) and nginx (the RTMP relay's exec line and every
+# su-wrapped direct listener below) append to it, and root here has no
+# CAP_DAC_OVERRIDE (cap_add omits it, same reason the DASH directory above
+# needs its own chmod 777) - so whichever uid creates the file first locks
+# the OTHER one out with "Permission denied" (found live testing the direct
+# listener's gate, 2026-08-09: chown'ing it to nginx just moved the failure
+# onto this script's own first echo). chmod 666, not chown: permission bits
+# sidestep the ownership question entirely.
+#
+# Rotated at start and then daily, keeping one previous file, on every
+# configuration: the RTMP relay writes here whether or not the direct
+# listeners run. The log holds every publisher's stream name (ffmpeg prints
+# its input URL), and /tmp here survives a container restart, so unrotated
+# it kept every name for the life of the container, which can be months,
+# against a privacy notice that promises connection details are kept for
+# days. At start nothing is writing yet, so the file is renamed and the run
+# that just crashed stays readable in .1. The daily turn copies and then
+# empties the file in place instead: a transcoder that is running keeps its
+# stderr open, and after a rename it would go on writing into .1 while
+# telemetry's encoder probe (collect.py, tail of this file) read an empty
+# new file and fell silent until the transcoder restarted, the demo loop
+# being one that never does. Every writer appends (2>>), so after the
+# truncate it writes at the new end of the same file. Lines written between
+# the copy and the truncate are lost, which this log can afford.
+LOG=/tmp/nginx_rtmp_ffmpeg_log
+[ -f "$LOG" ] && mv -f "$LOG" "$LOG.1"
+touch "$LOG" && chmod 666 "$LOG"
+( while :; do
+	sleep 86400
+	cp "$LOG" "$LOG.1" && : > "$LOG"
+done ) &
+
 # ---- SRT direct-DASH listeners --------------------------------------------
 # Design: docs/srt-direct-dash-design.md in the deployment repo. The owner SRT
 # gateway can feed raw mpegts here instead of republishing over RTMP/FLV, which
@@ -129,30 +162,6 @@ if [ "${SRT_DIRECT_LISTENERS:-1}" = "1" ]; then
 	# reach it. FFMPEG_FLAGS is already a real container env var (compose
 	# `environment:`), so it needs no export here.
 	export JOIN_MAP
-	# BOTH root (this script, before nginx starts and drops privilege) and
-	# nginx (every su-wrapped write below) append to this log, and root here
-	# has no CAP_DAC_OVERRIDE (cap_add omits it, same reason the DASH
-	# directory above needs its own chmod 777) - so whichever uid creates the
-	# file first locks the OTHER one out with "Permission denied" (found live
-	# testing this listener's gate, 2026-08-09: chown'ing it to nginx just
-	# moved the failure onto this script's own first echo). chmod 666, not
-	# chown: permission bits sidestep the ownership question entirely.
-	#
-	# Rotated, at start and then daily, keeping one previous file. The log
-	# holds every publisher's stream name (ffmpeg prints its input URL), and
-	# /tmp here survives a container restart, so unrotated it kept every name
-	# for the life of the container, which can be months, against a privacy
-	# notice that promises connection details are kept for days. Rotating at
-	# start, rather than emptying, keeps the run that just crashed readable
-	# in .1. A transcoder still writing when the file moves keeps writing to
-	# .1, which is the right place for the rest of its session.
-	LOG=/tmp/nginx_rtmp_ffmpeg_log
-	[ -f "$LOG" ] && mv -f "$LOG" "$LOG.1"
-	touch "$LOG" && chmod 666 "$LOG"
-	( while :; do
-		sleep 86400
-		mv -f "$LOG" "$LOG.1" && touch "$LOG" && chmod 666 "$LOG"
-	done ) &
 	if [ -n "$JOIN_MAP" ]; then
 		# Plain ( ... ) & subshells, NOT the $( ... ) & idiom the certbot lines
 		# above use: on this image's shell the substitution variant survived
