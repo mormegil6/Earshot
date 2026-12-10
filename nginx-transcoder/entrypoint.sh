@@ -137,7 +137,22 @@ if [ "${SRT_DIRECT_LISTENERS:-1}" = "1" ]; then
 	# testing this listener's gate, 2026-08-09: chown'ing it to nginx just
 	# moved the failure onto this script's own first echo). chmod 666, not
 	# chown: permission bits sidestep the ownership question entirely.
-	touch /tmp/nginx_rtmp_ffmpeg_log && chmod 666 /tmp/nginx_rtmp_ffmpeg_log
+	#
+	# Rotated, at start and then daily, keeping one previous file. The log
+	# holds every publisher's stream name (ffmpeg prints its input URL), and
+	# /tmp here survives a container restart, so unrotated it kept every name
+	# for the life of the container, which can be months, against a privacy
+	# notice that promises connection details are kept for days. Rotating at
+	# start, rather than emptying, keeps the run that just crashed readable
+	# in .1. A transcoder still writing when the file moves keeps writing to
+	# .1, which is the right place for the rest of its session.
+	LOG=/tmp/nginx_rtmp_ffmpeg_log
+	[ -f "$LOG" ] && mv -f "$LOG" "$LOG.1"
+	touch "$LOG" && chmod 666 "$LOG"
+	( while :; do
+		sleep 86400
+		mv -f "$LOG" "$LOG.1" && touch "$LOG" && chmod 666 "$LOG"
+	done ) &
 	if [ -n "$JOIN_MAP" ]; then
 		# Plain ( ... ) & subshells, NOT the $( ... ) & idiom the certbot lines
 		# above use: on this image's shell the substitution variant survived
