@@ -6,7 +6,7 @@
 # per target instead, a cross-build ran yarn under QEMU for the arm64 leg,
 # which took about 17 minutes and once died there with SIGILL, leaving the
 # build hung until the CI job timed out six hours later.
-FROM --platform=$BUILDPLATFORM node:24-alpine3.24 AS webtools
+FROM --platform=$BUILDPLATFORM node:24-alpine3.25 AS webtools
 # set working directory
 # this is the working folder in the container
 # from which the app will be running from

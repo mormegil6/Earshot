@@ -144,6 +144,10 @@ On your streaming client, appent the secret using the ```token``` GET parameter 
 
 If you want to add additional flags for ffmpeg that is called within the transcoder -- for example, more adaptive DASH stream bitrates -- you can update the "FFMPEG_FLAGS" environment variable in the docker-compose.yml.
 
+### Presentation delay ###
+
+The DASH manifest asks players to stay `DASH_SPD` seconds behind the live edge (its `suggestedPresentationDelay`), 30 by default. Set `DASH_SPD` in the environment to change it; 0 leaves ffmpeg's own value, the segment duration, which puts a player at the very edge.
+
 ### Troubleshooting ###
 
 * I get `open() "/usr/local/nginx/html/stream1.mpd" failed (2: No such file or directory)` errors when streaming.
