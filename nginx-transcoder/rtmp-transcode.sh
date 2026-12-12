@@ -41,7 +41,7 @@
 # of the publish; -rw_timeout bounds it if the stream stalls first.
 #
 # usage, from the exec line:
-#   rtmp-transcode.sh name=<publish name> <dash name> <keep-alive codec> [FFMPEG_FLAGS...]
+#   rtmp-transcode.sh name=<publish name> <dash name> <keep-alive codec> <presentation delay> [FFMPEG_FLAGS...]
 # nginx-rtmp splits the line on whitespace, so FFMPEG_FLAGS arrives as
 # separate arguments, exactly as the inline ffmpeg line used to receive it.
 # The publish name is network-derived and attacker-controlled: it is used only
@@ -56,16 +56,17 @@
 # before the keep-alive's options, so it cannot inflate the silent track.
 #
 # -utc_timing_url /time writes the manifest's UTCTiming element, the clock a
-# live player sets itself by; nginx answers /time (nginx.conf). It sits before
-# ${FFMPEG_FLAGS} too, so a -utc_timing_url there replaces it.
+# live player sets itself by; nginx answers /time (nginx.conf). The presentation
+# delay is DASH_SPD from the entrypoint (it says why). Both sit before
+# ${FFMPEG_FLAGS} too, so the same option there replaces either.
 set -u
 # nginx-rtmp starts exec'd programs with an empty environment, and the shell's
 # fallback search path has no /usr/local/bin, where this image keeps ffmpeg:
 # without this line the script cannot find ffmpeg at all.
 PATH=/usr/local/bin:/usr/bin:/bin
 export PATH
-name=${1#name=} dash=$2 keepalive=$3
-shift 3
+name=${1#name=} dash=$2 keepalive=$3 spd=$4
+shift 4
 # Test hooks (never set under nginx-rtmp, which starts this with an empty
 # environment): read from another URL or file, write the DASH output elsewhere.
 src="${RTMP_TRANSCODE_SRC:-rtmp://127.0.0.1/live/$name}"
@@ -85,5 +86,5 @@ echo "rtmp-transcode: $why, programme at $rate" >&2
 exec ffmpeg -analyzeduration 10M -i "$src" -f lavfi -i anullsrc=r=48000:cl=stereo \
     -map 0:v:0 -map 0:a:0 -map 1:a:0 -strict -2 \
     -c:a:0 libopus -mapping_family:a:0 255 -b:a:0 "$rate" -shortest \
-    -utc_timing_url /time "$@" -c:a:1 "$keepalive" -b:a:1 8k -ac:a:1 2 \
+    -utc_timing_url /time -suggested_presentation_delay "$spd" "$@" -c:a:1 "$keepalive" -b:a:1 8k -ac:a:1 2 \
     -f dash "$outdir/$dash.mpd"

@@ -46,6 +46,26 @@ case " ${FFMPEG_FLAGS:-} " in
 esac
 export KEEPALIVE_CODEC
 
+# The manifest's suggestedPresentationDelay, in whole seconds: how far behind
+# the live edge a DASH player is asked to play. ffmpeg's DASH muxer writes the
+# last segment's duration there unless told otherwise, which puts a player at
+# the very edge, where it gap-jumps into segments that are not written yet.
+# 30 s is what this image has always published (it was a build-time floor,
+# DASH_SPD_FLOOR, patched into the muxer up to FFmpeg 7.1; FFmpeg 9.1 has the
+# -suggested_presentation_delay option, so it is a run-time setting now, the
+# way packagers expose it). 0 gives ffmpeg's own value, the segment duration.
+# Validated and exported here, before the envsubst calls below, for the same
+# reasons as DASH_NAME: nginx-rtmp starts the RTMP transcoder with an empty
+# environment, so the value reaches rtmp-transcode.sh as an argument, and
+# direct-dash-gate.sh reads it from the environment it inherits.
+DASH_SPD="${DASH_SPD:-30}"
+case "$DASH_SPD" in
+    ''|*[!0-9]*)
+        echo "[earshot] DASH_SPD must be a whole number of seconds, 0 or more (got: $DASH_SPD)" >&2
+        exit 1 ;;
+esac
+export DASH_SPD
+
 if [ "$SSL_ENABLED" = true ] ; then
 
 	if [ "$DOMAIN" = "" ]; then
@@ -135,8 +155,8 @@ done ) &
 # at 20 Mbps) AND one lossy audio generation (OBS AAC -> gateway AAC -> Opus
 # becomes OBS AAC -> Opus).
 #
-# THIS ffmpeg on purpose: the SPD floor (DASH_SPD_FLOOR) and the PCE-aware
-# decode exist only in this image's build, and /opt/data/dash tolerates exactly
+# THIS ffmpeg on purpose: the PCE-aware decode and the presentation delay
+# (DASH_SPD, above) are set up in this image, and /opt/data/dash tolerates exactly
 # one writer, which this container already is. Fixed-layout listeners rather
 # than one parameterised one, because the join filter depends on the probed
 # track count and the MP4 codec tag depends on the probed video codec, and

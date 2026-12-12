@@ -24,10 +24,13 @@
 # "Tag HEVC incompatible with ... (hev1)" for H.265). The tag is there only to
 # overwrite that junk. A plain -f mp4 remux picks the right tag unaided; only
 # the DASH muxer needs telling, and -tag:v 0 does not clear it. Measured on
-# this image's pinned ffmpeg 7.1, 2026-09-07: h264 needs avc1 and fails with
-# hvc1 or nothing, hevc needs hvc1 and fails with avc1 or nothing. hev1 muxes
-# but is wrong twice over - dash.js getCodecFamily() does not recognise hev1 as
-# HEVC at all, and Apple's HLS authoring spec says SHOULD use hvc1.
+# ffmpeg 7.1 on 2026-09-07 and again on this image's ffmpeg 9.1 on 2026-12-12,
+# with the same result: h264 needs avc1 and fails with hvc1 or nothing, hevc
+# needs hvc1 and fails with avc1 or nothing. hev1 muxes but is wrong twice
+# over - dash.js getCodecFamily() does not recognise hev1 as HEVC at all, and
+# Apple's HLS authoring spec says SHOULD use hvc1 - and on 9.1 it also leaves
+# the manifest's codecs attribute empty. With hvc1, 9.1 writes the full codec
+# string (hvc1.1.6.L93.90), where 7.1 wrote a bare "hvc1".
 #
 # WHY THE PEER CHECK IS TRUSTWORTHY, NOT JUST A CHECK: SOCAT_PEERADDR is the
 # kernel's own view of who is on the other end of the socket, and both
@@ -47,7 +50,7 @@
 # screen as if they were current. -loglevel warning alone suppresses them, so
 # it must be explicit here even though the RTMP relay gets them by default.
 # (An earlier note here ruled out -stats_period because the fork ran ffmpeg
-# 4.3; the Dockerfile pins 7.1 now, and plain -stats is still all the tile
+# 4.3; the Dockerfile pins 9.1 now, and plain -stats is still all the tile
 # reads.)
 #
 # THE anullsrc INPUT, -map 1:a:0, -shortest AND THE :a:0/:a:1 SCOPING are the
@@ -67,8 +70,9 @@
 # shared log explicitly, so ffmpeg's own output never rides back over the
 # TCP connection the way SYSTEM: would otherwise wire it.
 # -utc_timing_url /time writes the manifest's UTCTiming element, the clock a
-# live player sets itself by (nginx answers /time); it sits before
-# $FFMPEG_FLAGS, as on the RTMP route, so a -utc_timing_url there replaces it.
+# live player sets itself by (nginx answers /time), and the presentation delay
+# is DASH_SPD from the entrypoint (it says why); both sit before $FFMPEG_FLAGS,
+# as on the RTMP route, so the same option there replaces either.
 # ON NO MATCH: exit without touching ffmpeg. socat's single-shot cycle ends
 # (indistinguishable from one failed accept), and the entrypoint's own
 # re-arm loop has the listener back up within a second.
@@ -101,7 +105,7 @@ for h in srt-gateway srt-gateway-owner; do
                   -filter_complex "[0:a:0][0:a:1][0:a:2][0:a:3]join=inputs=4:channel_layout=hexadecagonal:map=${JOIN_MAP}[a]" \
                   -map 0:v:0 -map "[a]" -map 1:a:0 -tag:v "$VTAG" -strict -2 \
                   -c:a:0 libopus -mapping_family:a:0 255 -b:a:0 1536k -shortest \
-                  -utc_timing_url /time $FFMPEG_FLAGS -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
+                  -utc_timing_url /time -suggested_presentation_delay "${DASH_SPD:-30}" $FFMPEG_FLAGS -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
                   -f dash "/opt/data/dash/${DASH_NAME}.mpd" >> "$LOG" 2>&1
                 ;;
             1x4)
@@ -111,7 +115,7 @@ for h in srt-gateway srt-gateway-owner; do
                   -f lavfi -i anullsrc=r=48000:cl=stereo \
                   -map 0:v:0 -map 0:a:0 -map 1:a:0 -tag:v "$VTAG" -strict -2 \
                   -c:a:0 libopus -mapping_family:a:0 255 -b:a:0 384k -shortest \
-                  -utc_timing_url /time $FFMPEG_FLAGS -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
+                  -utc_timing_url /time -suggested_presentation_delay "${DASH_SPD:-30}" $FFMPEG_FLAGS -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
                   -f dash "/opt/data/dash/${DASH_NAME}.mpd" >> "$LOG" 2>&1
                 ;;
         esac

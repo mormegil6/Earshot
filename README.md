@@ -135,6 +135,7 @@ To use a custom http auth server, you can update the `RTMP_AUTH_URL` environment
 On your streaming client, appent the secret using the ```token``` GET parameter to the request.
 
 * With ffmpeg: ```ffmpeg -y -stream_loop -1 -i tester/resources/16chambixloop.wav -af "channelmap=channel_layout=hexadecagonal" -c:a aac -ac 16 -b:a 2048k -f flv "rtmp://127.0.0.1:1935/live/stream1?token=my_secret"```
+  This is for FFmpeg 7.0 to 8.1, whose AAC encoder takes 16 channels only as the hexadecagonal layout. FFmpeg 9.0 cannot encode 16-channel AAC at all. FFmpeg 9.1 takes it only as the ambisonic layout: use `-af "channelmap=map=0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15:channel_layout=ambisonic 3"` and leave out `-ac 16`, which on 9.1 means a different 16-channel layout with an LFE channel.
 * With OBS: your **Stream Key** should be appended with ```?token=my_secret```. If the stream name is stream1, Stream Key should be ```stream1?token=my_secret```
 
 <img width="728" alt="image" src="https://user-images.githubusercontent.com/1270126/174658251-8d9f5fe6-3e70-49c9-bd29-203c795e1c21.png">
