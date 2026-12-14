@@ -176,7 +176,10 @@ RUN cd /tmp && \
   echo "${NGINX_RTMP_SHA256}  v${NGINX_RTMP_VERSION}.tar.gz" | sha256sum -c - && \
   tar zxf v${NGINX_RTMP_VERSION}.tar.gz && rm v${NGINX_RTMP_VERSION}.tar.gz
 
-# Compile nginx with nginx-rtmp module.
+# Compile nginx with nginx-rtmp module. Not --with-debug: in a debug build
+# nginx-rtmp's exec writes every command line it starts, the publish name
+# included, to the command's stderr, which here is /tmp/nginx_rtmp_ffmpeg_log,
+# and a publish name can be a stream key.
 RUN cd /tmp/nginx-${NGINX_VERSION} && \
   ./configure \
   --prefix=/usr/local/nginx \
@@ -185,7 +188,6 @@ RUN cd /tmp/nginx-${NGINX_VERSION} && \
   --with-threads \
   --with-file-aio \
   --with-http_ssl_module \
-  --with-debug \
   --with-cc-opt="-Wimplicit-fallthrough=0" && \
   cd /tmp/nginx-${NGINX_VERSION} && make && make install
 

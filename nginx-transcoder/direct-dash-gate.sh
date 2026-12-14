@@ -65,8 +65,10 @@
 #
 # ON MATCH: exec straight into the SAME ffmpeg this port always ran. Nothing
 # has read this process's stdin yet, so ffmpeg's `-i pipe:0` picks up exactly
-# the accepted connection's bytes - no relay, no second hop, no FIFO: this
-# process simply BECOMES the transcoder. stdout/stderr are pointed at the
+# the accepted connection's bytes, and this process BECOMES the transcoder. The
+# bytes still pass through socat on the way: it holds the TCP connection and
+# copies it into this process's stdin through a socket pair (socat runs without
+# nofork in the entrypoint). stdout/stderr are pointed at the
 # shared log explicitly, so ffmpeg's own output never rides back over the
 # TCP connection the way SYSTEM: would otherwise wire it.
 # -utc_timing_url /time writes the manifest's UTCTiming element, the clock a

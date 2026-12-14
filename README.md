@@ -126,9 +126,11 @@ DASH stream webtools are available under http://localhost/webtools
 
 ### RTMP Authentication ###
 
-To add a RTMP auth secret token you can update the "RTMP_AUTH_TOKEN" environment variable in the docker-compose.yml or .env file, e.g. ```- RTMP_AUTH_TOKEN=my_secret```.
+To add a RTMP auth secret token you can update the "RTMP_AUTH_TOKEN" environment variable in the docker-compose.yml or .env file, e.g. ```- RTMP_AUTH_TOKEN=my_secret```. The token may contain letters, digits and `. _ ~ -`. While it is empty, anyone who can reach the RTMP port can publish.
 
-In order to prevent brute force attacks, Earshot will limit authentication requests to one per second. To allow for flexibility and legitimate traffic surges, occasional bursts for up to two requests are accepted, until, on avarage, the one per second limit is retained.
+Another nginx-rtmp server that relays streams to Earshot cannot add `?token=` to the names it pushes. It can send the token as the connection's tcUrl instead: `push rtmp://<earshot>:1935/live tcUrl=my_secret;`.
+
+In order to prevent brute force attacks, Earshot will limit authentication requests to one per second from each publishing address. To allow for flexibility and legitimate traffic surges, occasional bursts for up to two requests are accepted, until, on avarage, the one per second limit is retained. A publish that carries the token as tcUrl is not counted, so a relay that sends every stream from one address is never refused by the limit.
 
 To use a custom http auth server, you can update the `RTMP_AUTH_URL` environment variable. Earshot will pass ```name``` (the Stream Key), ```token``` (the auth token provided by the user), and other parameters to your server. You can read the [full list of parameters](https://github.com/arut/nginx-rtmp-module/wiki/Directives#on_play).
 

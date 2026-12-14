@@ -40,11 +40,42 @@ export DASH_NAME
 # Decided here, once, so the exec sites cannot disagree; exported for the same
 # reason as DASH_NAME above. scripts/test-pipeline.sh mirrors this rule to know
 # which codec to assert, so the two must be changed together.
-case " ${FFMPEG_FLAGS:-} " in
-    *" -dash_segment_type mp4 "*) KEEPALIVE_CODEC=aac ;;
-    *)                            KEEPALIVE_CODEC=libopus ;;
+#
+# The flags are read word by word, split on whitespace as the exec sites split
+# them, and the value is the word after -dash_segment_type, the last one
+# winning as in ffmpeg. A text match on " -dash_segment_type mp4 " missed the
+# same flags written with two spaces or a tab between the words. Globbing is
+# off while splitting, so a word such as 0:a? is not matched against files.
+seg_type='' prev=''
+set -f
+for word in ${FFMPEG_FLAGS:-}; do
+    [ "$prev" = -dash_segment_type ] && seg_type=$word
+    prev=$word
+done
+set +f
+case "$seg_type" in
+    mp4) KEEPALIVE_CODEC=aac ;;
+    *)   KEEPALIVE_CODEC=libopus ;;
 esac
+unset seg_type prev word
 export KEEPALIVE_CODEC
+
+# The token every RTMP publish must carry (nginx-no-ssl.conf, /auth), as
+# ?token= or as a relay's tcUrl. It is pasted into nginx's config between
+# single quotes and arrives in the tcUrl field escaped by nginx-rtmp, so only
+# characters that need neither are accepted. Empty leaves publishing open.
+case "${RTMP_AUTH_TOKEN:-}" in
+    '')
+        echo "[earshot] RTMP_AUTH_TOKEN is empty: any client that reaches RTMP port ${RTMP_PORT:-1935} can publish" >&2 ;;
+    *[!A-Za-z0-9._~-]*)
+        echo "[earshot] RTMP_AUTH_TOKEN may contain only letters, digits and . _ ~ -" >&2
+        exit 1 ;;
+esac
+# It is also a key of the rate limit's map, whose hash buckets hold 256 bytes.
+if [ "${#RTMP_AUTH_TOKEN}" -gt 200 ]; then
+    echo "[earshot] RTMP_AUTH_TOKEN may be at most 200 characters long" >&2
+    exit 1
+fi
 
 # The manifest's suggestedPresentationDelay, in whole seconds: how far behind
 # the live edge a DASH player is asked to play. ffmpeg's DASH muxer writes the
@@ -210,10 +241,12 @@ if [ "${SRT_DIRECT_LISTENERS:-1}" = "1" ]; then
 		# to the port happened to land first, with child_exit then memoizing
 		# the INNOCENT admitted caller while the squatter's un-probed bytes
 		# flow under its identity. The gate script, once it confirms the
-		# peer, execs directly into the same ffmpeg this port always ran (one
-		# script serves both ports, keyed on the argument) - no relay, no
-		# extra hop in the media path. socat exits after exactly one
-		# connection (matching ffmpeg's former -listen 1), so the existing
+		# peer, execs into the same ffmpeg this port always ran (one script
+		# serves every port, keyed on the argument). socat stays in the media
+		# path: it holds the TCP connection and copies its bytes into
+		# ffmpeg's stdin through a socket pair, which is also what lets the watchdog
+		# below end a wedged session by killing socat. socat exits after
+		# exactly one connection (matching ffmpeg's former -listen 1), so the existing
 		# re-arm loop below is unchanged; a rejected connection also ends the
 		# socat process (the gate script exits without exec'ing ffmpeg), so a
 		# hostile prober cannot wedge the port by connecting and going silent
