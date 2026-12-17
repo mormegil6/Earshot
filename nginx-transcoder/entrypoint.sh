@@ -342,4 +342,19 @@ if [ "${SRT_DIRECT_LISTENERS:-1}" = "1" ]; then
 	fi
 fi
 
+# ---- programme loudness ------------------------------------------------------
+# loudness-meter.sh measures the live programme's W channel (BS.1770) from the
+# DASH output and writes loudness.json next to the manifest, for the player's
+# loudness normalisation. As nginx, the one uid that writes the dash tree (see
+# the listeners above). Outside the transcode on purpose: if it fails, the
+# stream does not notice. LOUDNESS_METER=0 turns it off; the player then leaves
+# live levels as they are.
+if [ "${LOUDNESS_METER:-1}" = "1" ]; then
+	( while :; do
+		su -s /bin/sh nginx -c /usr/local/bin/loudness-meter.sh >> /tmp/nginx_rtmp_ffmpeg_log 2>&1
+		echo "[loudness] meter exited, restarting" >> /tmp/nginx_rtmp_ffmpeg_log
+		sleep 5
+	done ) &
+fi
+
 nginx
