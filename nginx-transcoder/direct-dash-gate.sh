@@ -71,6 +71,9 @@
 # nofork in the entrypoint). stdout/stderr are pointed at the
 # shared log explicitly, so ffmpeg's own output never rides back over the
 # TCP connection the way SYSTEM: would otherwise wire it.
+# The programme is Opus channel mapping family 2 (RFC 8486, ambisonic channels in
+# ACN order) on both shapes, 16 and 4 channels being full orders; rtmp-transcode.sh
+# says why the RTMP route can only do the same for full orders.
 # -utc_timing_url /time writes the manifest's UTCTiming element, the clock a
 # live player sets itself by (nginx answers /time), and the presentation delay
 # is DASH_SPD from the entrypoint (it says why); both sit before $FFMPEG_FLAGS,
@@ -106,7 +109,7 @@ for h in srt-gateway srt-gateway-owner; do
                   -f lavfi -i anullsrc=r=48000:cl=stereo \
                   -filter_complex "[0:a:0][0:a:1][0:a:2][0:a:3]join=inputs=4:channel_layout=hexadecagonal:map=${JOIN_MAP}[a]" \
                   -map 0:v:0 -map "[a]" -map 1:a:0 -tag:v "$VTAG" -strict -2 \
-                  -c:a:0 libopus -mapping_family:a:0 255 -b:a:0 1536k -shortest \
+                  -c:a:0 libopus -mapping_family:a:0 2 -b:a:0 1536k -shortest \
                   -utc_timing_url /time -suggested_presentation_delay "${DASH_SPD:-30}" $FFMPEG_FLAGS -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
                   -f dash "/opt/data/dash/${DASH_NAME}.mpd" >> "$LOG" 2>&1
                 ;;
@@ -116,7 +119,7 @@ for h in srt-gateway srt-gateway-owner; do
                   -f mpegts -i pipe:0 \
                   -f lavfi -i anullsrc=r=48000:cl=stereo \
                   -map 0:v:0 -map 0:a:0 -map 1:a:0 -tag:v "$VTAG" -strict -2 \
-                  -c:a:0 libopus -mapping_family:a:0 255 -b:a:0 384k -shortest \
+                  -c:a:0 libopus -mapping_family:a:0 2 -b:a:0 384k -shortest \
                   -utc_timing_url /time -suggested_presentation_delay "${DASH_SPD:-30}" $FFMPEG_FLAGS -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
                   -f dash "/opt/data/dash/${DASH_NAME}.mpd" >> "$LOG" 2>&1
                 ;;

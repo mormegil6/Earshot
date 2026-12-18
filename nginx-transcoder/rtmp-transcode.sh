@@ -27,6 +27,16 @@
 # seconds. Measured 2026-10-03: 1536k encodes 16 channels and is refused for
 # 4; 1024k, the literal before that, sits exactly at the 4-channel ceiling.
 #
+# THE MAPPING FAMILY FOLLOWS THE COUNT TOO. Opus channel mapping family 2
+# (RFC 8486) declares the channels ambisonic, in ACN order; family 255 says only
+# how many there are. A full ambisonic order (4, 9 or 16 channels; the AAC leg
+# stops at 16) is encoded under family 2, any other count under 255, because
+# libopus refuses family 2 for a count that is no full order (8 channels: the
+# encoder does not open). An unknown count keeps 255 for the same reason. The
+# packets are the same under either family, byte for byte (measured 2026-12-18
+# on 4, 9 and 16 channels, the layouts both routes feed it included); only the
+# header that says what the channels are differs.
+#
 # HOW. One short probe of the stream that was just published decodes a single
 # audio frame through ashowinfo, which prints channels:N. Then exec, so the
 # process nginx-rtmp started, and later signals, IS the ffmpeg doing the work:
@@ -88,17 +98,19 @@ ch=$(ffmpeg -hide_banner -nostdin -rw_timeout 15000000 -analyzeduration 5M \
        ${playpath:+-rtmp_playpath} ${playpath:+"$playpath"} -i "$src" \
        -map 0:a:0 -frames:a 1 -af ashowinfo -f null - 2>&1 \
      | sed -n 's/.* channels:\([0-9][0-9]*\) .*/\1/p' | head -n 1)
+family=255
 case "$ch" in
     ''|*[!0-9]*|0) rate=1024k; why="probe found no channel count" ;;
     1|2|3)         echo "rtmp-transcode: $ch channel(s), refused: an ambisonic stream needs at least 4" >&2
                    exit 1 ;;
+    4|9|16)        rate=$((ch * 96))k family=2; why="$ch channels" ;;
     *)             rate=$((ch * 96))k; why="$ch channels" ;;
 esac
-echo "rtmp-transcode: $why, programme at $rate" >&2
+echo "rtmp-transcode: $why, programme at $rate, mapping family $family" >&2
 
 exec ffmpeg -analyzeduration 10M ${playpath:+-rtmp_playpath} ${playpath:+"$playpath"} -i "$src" \
     -f lavfi -i anullsrc=r=48000:cl=stereo \
     -map 0:v:0 -map 0:a:0 -map 1:a:0 -strict -2 \
-    -c:a:0 libopus -mapping_family:a:0 255 -b:a:0 "$rate" -shortest \
+    -c:a:0 libopus -mapping_family:a:0 "$family" -b:a:0 "$rate" -shortest \
     -utc_timing_url /time -suggested_presentation_delay "$spd" "$@" -c:a:1 "$keepalive" -b:a:1 8k -ac:a:1 2 \
     -f dash "$outdir/$dash.mpd"
