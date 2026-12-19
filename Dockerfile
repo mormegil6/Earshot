@@ -204,6 +204,9 @@ ENV RTMP_PORT 1935
 # apk add installs what is missing but never upgrades what the base image
 # already carries (busybox, musl, ssl_client among them), so a fix Alpine
 # publishes for those reaches the image only through the upgrade.
+# su-exec is for ambisonic-box's loop-source, which reuses this image: it starts
+# as root only to step down to the owner of its content directory before it
+# runs anything, the pattern of the official Alpine images.
 RUN apk upgrade --update && apk add \
   ca-certificates \
   gettext \
@@ -224,7 +227,8 @@ RUN apk upgrade --update && apk add \
   inotify-tools \
   certbot \
   sudo \
-  socat
+  socat \
+  su-exec
 
 COPY --from=1 /opt/ffmpeg/bin/ffmpeg /usr/local/bin
 COPY --from=1 /usr/local/nginx /usr/local/nginx
