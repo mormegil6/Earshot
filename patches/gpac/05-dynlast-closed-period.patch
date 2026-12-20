@@ -1,0 +1,34 @@
+GPAC 372ac036e368 (master, 2026-12-17): gpac/gpac#4209, the fix for #4208
+
+dmode=dynlast, the call that ends the show (it turns the live manifest
+static), crashes whenever the previous session ran to its end, which is always
+the case at the end of a show.
+
+The branch's unit tests are left out: they build only with `make unit_tests`,
+never into the gpac binary. Delete this file when GPAC merges the change and
+GPAC_COMMIT moves past it.
+
+Commits on the branch fix/dynlast-closed-period:
+  5671a9c67 dasher: clean up the dynlast unit tests when an assertion fails
+  bfc714d73 dasher: compare the saved timeline entries in the dynlast unit tests
+  9f8067449 dasher: skip the dynlast unit tests when a filter they run is disabled
+  5a1ff2f3d dasher: unit tests for the dynlast call after a saved live session
+  7e8a6095d dasher: fix crash in dynlast mode when the saved context has no open period
+diff --git a/src/filters/dasher.c b/src/filters/dasher.c
+index e884586..77a9db2 100644
+--- a/src/filters/dasher.c
++++ b/src/filters/dasher.c
+@@ -7602,7 +7602,12 @@ static GF_Err dasher_switch_period(GF_Filter *filter, GF_DasherCtx *ctx)
+ 		if (ctx->current_period->period) ctx->is_period_restore = GF_TRUE;
+ 
+ 		if (ctx->dmode==GF_DASH_DYNAMIC_LAST) {
+-			dasher_udpate_periods_and_manifest(filter, ctx);
++			//the saved context has no open period when the previous session ended its period:
++			//there is no duration to update, only write the final manifest
++			if (ctx->current_period->period)
++				dasher_udpate_periods_and_manifest(filter, ctx);
++			else if (!ctx->gencues && ctx->mpd)
++				dasher_send_manifest(filter, ctx, GF_FALSE);
+ 			count = gf_list_count(ctx->pids);
+ 			for (i=0; i<count; i++) {
+ 				GF_DashStream *ds = gf_list_get(ctx->pids, i);

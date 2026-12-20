@@ -77,7 +77,8 @@
 # -utc_timing_url /time writes the manifest's UTCTiming element, the clock a
 # live player sets itself by (nginx answers /time), and the presentation delay
 # is DASH_SPD from the entrypoint (it says why); both sit before $FFMPEG_FLAGS,
-# as on the RTMP route, so the same option there replaces either.
+# as on the RTMP route, so the same option there replaces either. Under
+# PACKAGER=gpac both are GPAC's options instead (dash-package.sh).
 # ON NO MATCH: exit without touching ffmpeg. socat's single-shot cycle ends
 # (indistinguishable from one failed accept), and the entrypoint's own
 # re-arm loop has the listener back up within a second.
@@ -101,6 +102,23 @@ esac
 for h in srt-gateway srt-gateway-owner; do
     ip=$(getent hosts "$h" 2>/dev/null | awk '{print $1; exit}')
     if [ -n "$ip" ] && [ "$ip" = "$SOCAT_PEERADDR" ]; then
+        # The DASH output: ffmpeg's own muxer, or fragmented MP4 into a FIFO
+        # that GPAC turns into one Period of the public manifest
+        # (dash-package.sh, which also says why the DASH muxer's options are
+        # taken out of FFMPEG_FLAGS there). Started only for an admitted peer.
+        . /usr/local/bin/dash-package.sh
+        flags=$FFMPEG_FLAGS
+        if [ "$PACKAGER" = gpac ]; then
+            set -f; flags=$(dash_encode_flags $FFMPEG_FLAGS); set +f
+            dash_start_packager /opt/data/dash "$DASH_NAME" "${DASH_SPD:-30}" 2>> "$LOG" || exit 1
+            exec 1>"$DASH_FIFO"
+            dashopts='' outfmt=mp4 out=pipe:1
+            muxopts='-movflags +frag_keyframe+empty_moov+default_base_moof'
+        else
+            exec 1>> "$LOG"
+            dashopts="-utc_timing_url /time -suggested_presentation_delay ${DASH_SPD:-30}" outfmt=dash
+            out="/opt/data/dash/${DASH_NAME}.mpd" muxopts=''
+        fi
         case "$SHAPE" in
             4x4)
                 exec ffmpeg -hide_banner -loglevel warning -stats \
@@ -110,8 +128,8 @@ for h in srt-gateway srt-gateway-owner; do
                   -filter_complex "[0:a:0][0:a:1][0:a:2][0:a:3]join=inputs=4:channel_layout=hexadecagonal:map=${JOIN_MAP}[a]" \
                   -map 0:v:0 -map "[a]" -map 1:a:0 -tag:v "$VTAG" -strict -2 \
                   -c:a:0 libopus -mapping_family:a:0 2 -b:a:0 1536k -shortest \
-                  -utc_timing_url /time -suggested_presentation_delay "${DASH_SPD:-30}" $FFMPEG_FLAGS -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
-                  -f dash "/opt/data/dash/${DASH_NAME}.mpd" >> "$LOG" 2>&1
+                  $dashopts $flags -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
+                  -f "$outfmt" $muxopts "$out" 2>> "$LOG"
                 ;;
             1x4)
                 exec ffmpeg -hide_banner -loglevel warning -stats \
@@ -120,8 +138,8 @@ for h in srt-gateway srt-gateway-owner; do
                   -f lavfi -i anullsrc=r=48000:cl=stereo \
                   -map 0:v:0 -map 0:a:0 -map 1:a:0 -tag:v "$VTAG" -strict -2 \
                   -c:a:0 libopus -mapping_family:a:0 2 -b:a:0 384k -shortest \
-                  -utc_timing_url /time -suggested_presentation_delay "${DASH_SPD:-30}" $FFMPEG_FLAGS -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
-                  -f dash "/opt/data/dash/${DASH_NAME}.mpd" >> "$LOG" 2>&1
+                  $dashopts $flags -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
+                  -f "$outfmt" $muxopts "$out" 2>> "$LOG"
                 ;;
         esac
     fi

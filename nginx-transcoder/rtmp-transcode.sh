@@ -68,7 +68,9 @@
 # -utc_timing_url /time writes the manifest's UTCTiming element, the clock a
 # live player sets itself by; nginx answers /time (nginx.conf). The presentation
 # delay is DASH_SPD from the entrypoint (it says why). Both sit before
-# ${FFMPEG_FLAGS} too, so the same option there replaces either.
+# ${FFMPEG_FLAGS} too, so the same option there replaces either. Under
+# PACKAGER=gpac both are GPAC's options instead (utcs and spd in
+# dash-package.sh), and ffmpeg writes fragmented MP4 for GPAC.
 set -u
 # nginx-rtmp starts exec'd programs with an empty environment, and the shell's
 # fallback search path has no /usr/local/bin, where this image keeps ffmpeg:
@@ -108,9 +110,25 @@ case "$ch" in
 esac
 echo "rtmp-transcode: $why, programme at $rate, mapping family $family" >&2
 
+# The DASH output: ffmpeg's own muxer, or fragmented MP4 into a FIFO that GPAC
+# turns into one Period of the public manifest (dash-package.sh). Under GPAC
+# the time source and the presentation delay are GPAC's options, and the DASH
+# muxer's options are taken out of FFMPEG_FLAGS.
+. /usr/local/bin/dash-package.sh
+if [ "$PACKAGER" = gpac ]; then
+    set -f; set -- $(dash_encode_flags "$@"); set +f
+    dash_start_packager "$outdir" "$dash" "$spd" || exit 1
+    exec 1>"$DASH_FIFO"
+    dashopts='' outfmt=mp4 out=pipe:1
+    muxopts='-movflags +frag_keyframe+empty_moov+default_base_moof'
+else
+    dashopts="-utc_timing_url /time -suggested_presentation_delay $spd" outfmt=dash out="$outdir/$dash.mpd"
+    muxopts=''
+fi
+
 exec ffmpeg -analyzeduration 10M ${playpath:+-rtmp_playpath} ${playpath:+"$playpath"} -i "$src" \
     -f lavfi -i anullsrc=r=48000:cl=stereo \
     -map 0:v:0 -map 0:a:0 -map 1:a:0 -strict -2 \
     -c:a:0 libopus -mapping_family:a:0 "$family" -b:a:0 "$rate" -shortest \
-    -utc_timing_url /time -suggested_presentation_delay "$spd" "$@" -c:a:1 "$keepalive" -b:a:1 8k -ac:a:1 2 \
-    -f dash "$outdir/$dash.mpd"
+    $dashopts "$@" -c:a:1 "$keepalive" -b:a:1 8k -ac:a:1 2 \
+    -f "$outfmt" $muxopts "$out"

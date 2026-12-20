@@ -1,0 +1,41 @@
+GPAC 372ac036e368 (master, 2026-12-17): gpac/gpac#4207, the fix for #4206
+
+Segments of a previous Period that expire as the next Period starts are
+dropped from the manifest but stay on disk, because the delete is sent before
+the new output is connected. Every encoder run is a new GPAC session here, so
+without this the DASH folder grows for as long as the container runs.
+
+The branch's unit tests are left out: they build only with `make unit_tests`,
+never into the gpac binary. Delete this file when GPAC merges the change and
+GPAC_COMMIT moves past it.
+
+Commits on the branch fix/purge-before-connect:
+  70521c066 dasher: free the purge unit test lists when an assertion fails
+  5ffe5f8d3 dasher: hold back only segments with a file to delete
+  cb104f5d3 dasher: keep expired segments until the output is connected
+diff --git a/src/filters/dasher.c b/src/filters/dasher.c
+index 92d0d37..e884586 100644
+--- a/src/filters/dasher.c
++++ b/src/filters/dasher.c
+@@ -5513,6 +5513,11 @@ static void dasher_purge_rep(GF_DasherCtx *ctx, GF_MPD_Representation *rep, GF_M
+ 	if (!target_ds)
+ 		target_ds = gf_list_get(ctx->current_period->streams, 0);
+ 
++	//a file delete event sent on an output PID with no destination is lost: after a period switch or a context
++	//reload, segments of previous periods may expire before the new output is connected, keep their files until it is
++	//(segments without a file, as in manifest-only mode, are purged as usual)
++	Bool can_delete = (target_ds && target_ds->opid && gf_filter_pid_enum_destinations(target_ds->opid, 0)) ? GF_TRUE : GF_FALSE;
++
+ 	dasher_set_tsb_first_entry(rep, owned_set, 0);
+ 	u32 state_idx=0;
+ 	while (1) {
+@@ -5534,6 +5539,9 @@ static void dasher_purge_rep(GF_DasherCtx *ctx, GF_MPD_Representation *rep, GF_M
+ 			dur /= mpd_timescale;
+ 			if (time + dur >= max_ptime)
+ 				keep_seg = GF_TRUE;
++			//expired, but its file cannot be deleted yet
++			else if (sctx->filepath && !ctx->keep_segs && !can_delete)
++				keep_seg = GF_TRUE;
+ 		}
+ 		//end of list or first segment to keep: remember the first entry still in the timeshift buffer
+ 		//this must also be done when all segments have expired (end of list), otherwise the manifest

@@ -196,6 +196,33 @@ RUN cd /tmp/nginx-${NGINX_VERSION} && \
   --with-cc-opt="-Wimplicit-fallthrough=0" && \
   cd /tmp/nginx-${NGINX_VERSION} && make && make install
 
+##############################
+# GPAC's dasher writes the live manifest when PACKAGER=gpac (dash-package.sh
+# says why). It is built from source, not taken from Alpine's package, because
+# the multi-Period live use needs fixes that no GPAC release carries yet. The
+# build takes a pinned commit of GPAC's master and applies patches/gpac/ in
+# order; each patch file names the upstream pull request it comes from and is
+# deleted when GPAC merges it and GPAC_COMMIT moves past it.
+#
+# One static gpac binary with zlib and nothing else: the dasher, the MP4 reader
+# and writer and the file and pipe I/O are all the packager uses, and a library
+# configure happened to find would only add a dependency the release stage
+# does not install.
+FROM alpine:3.25 AS gpac
+ARG GPAC_COMMIT=372ac036e368ccea7ec6618f0e56475e40726f6e
+ARG GPAC_SHA256=d34cdbce2944938714998988abb4ee0f1f6a55763a99f28172000f65e11735d1
+RUN apk add --no-cache build-base curl linux-headers patch pkgconf zlib-dev zlib-static
+COPY patches/gpac/ /tmp/gpac-patches/
+RUN cd /tmp && \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 -o gpac.tar.gz https://github.com/gpac/gpac/archive/${GPAC_COMMIT}.tar.gz && \
+    echo "${GPAC_SHA256}  gpac.tar.gz" | sha256sum -c - && \
+    mkdir gpac && tar -xzf gpac.tar.gz --strip-components=1 -C gpac && rm gpac.tar.gz && \
+    for p in /tmp/gpac-patches/*.patch; do patch -d gpac -p1 -F0 < "$p" || exit 1; done && \
+    cd gpac && \
+    ./configure --prefix=/opt/gpac --static-bin --use-zlib=system && \
+    make -j4 && install -D -m 755 bin/gcc/gpac /opt/gpac/bin/gpac && \
+    /opt/gpac/bin/gpac -p=0 -h dasher >/dev/null
+
 ##########################
 # Build the release image.
 FROM alpine:3.25
@@ -238,6 +265,7 @@ RUN apk upgrade --update && apk add \
 COPY --from=1 /opt/ffmpeg/bin/ffmpeg /usr/local/bin
 COPY --from=1 /usr/local/nginx /usr/local/nginx
 COPY --from=1 /etc/nginx /etc/nginx
+COPY --from=gpac /opt/gpac/bin/gpac /usr/local/bin/gpac
 
 # Add NGINX path, config and static files.
 ENV PATH "${PATH}:/usr/local/nginx/sbin"
@@ -265,6 +293,7 @@ COPY nginx-transcoder/entrypoint.sh nginx-letsencrypt
 COPY nginx-transcoder/certbot.sh certbot.sh
 COPY nginx-transcoder/direct-dash-gate.sh /usr/local/bin/direct-dash-gate.sh
 COPY nginx-transcoder/rtmp-transcode.sh /usr/local/bin/rtmp-transcode.sh
+COPY nginx-transcoder/dash-package.sh /usr/local/bin/dash-package.sh
 COPY nginx-transcoder/loudness-meter.sh /usr/local/bin/loudness-meter.sh
 COPY nginx-transcoder/ssl-options/ /etc/ssl-options
 RUN chmod +x nginx-letsencrypt && \

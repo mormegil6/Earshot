@@ -13,6 +13,8 @@
 
 !Dockerfile
 !patches/nginx-rtmp-frame-rate.patch
+!patches/gpac
+!patches/gpac/**
 !webtools
 !webtools/**
 # ...except a local install: the image runs its own `yarn`, and a node_modules
@@ -28,6 +30,7 @@ webtools/build
 !nginx-transcoder/certbot.sh
 !nginx-transcoder/direct-dash-gate.sh
 !nginx-transcoder/rtmp-transcode.sh
+!nginx-transcoder/dash-package.sh
 !nginx-transcoder/loudness-meter.sh
 !nginx-transcoder/ssl-options
 !nginx-transcoder/ssl-options/**

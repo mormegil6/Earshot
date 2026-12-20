@@ -46,10 +46,12 @@ export DASH_NAME
 # winning as in ffmpeg. A text match on " -dash_segment_type mp4 " missed the
 # same flags written with two spaces or a tab between the words. Globbing is
 # off while splitting, so a word such as 0:a? is not matched against files.
-seg_type='' prev=''
+seg_type='' seg_dur='' win_size='' prev=''
 set -f
 for word in ${FFMPEG_FLAGS:-}; do
     [ "$prev" = -dash_segment_type ] && seg_type=$word
+    [ "$prev" = -seg_duration ] && seg_dur=$word
+    [ "$prev" = -window_size ] && win_size=$word
     prev=$word
 done
 set +f
@@ -57,8 +59,42 @@ case "$seg_type" in
     mp4) KEEPALIVE_CODEC=aac ;;
     *)   KEEPALIVE_CODEC=libopus ;;
 esac
-unset seg_type prev word
 export KEEPALIVE_CODEC
+
+# Who writes the live manifest (dash-package.sh says what each choice means).
+# GPAC writes fragmented MP4 only, so it needs the fMP4 path, the committed
+# default; the VP9 opt-in's WebM stays with ffmpeg's DASH muxer. GPAC takes the
+# segment duration and the time-shift buffer from the same DASH options the
+# ffmpeg muxer reads, with ffmpeg's defaults when they are absent (5 s
+# segments, every segment kept), so one FFMPEG_FLAGS means the same output
+# timing under either packager. The settings go to a file because nginx-rtmp
+# starts the RTMP transcoder with an empty environment.
+PACKAGER="${PACKAGER:-ffmpeg}"
+case "$PACKAGER" in
+    ffmpeg) ;;
+    gpac)
+        if [ "$seg_type" != mp4 ]; then
+            echo "[earshot] PACKAGER=gpac writes fragmented MP4 only: FFMPEG_FLAGS must carry -dash_segment_type mp4 (got: ${seg_type:-none})" >&2
+            exit 1
+        fi ;;
+    *)
+        echo "[earshot] PACKAGER must be ffmpeg or gpac (got: $PACKAGER)" >&2
+        exit 1 ;;
+esac
+seg_dur=${seg_dur:-5} win_size=${win_size:-0}
+case "$seg_dur$win_size" in
+    *[!0-9.]*)
+        echo "[earshot] -seg_duration and -window_size in FFMPEG_FLAGS must be numbers (got: $seg_dur, $win_size)" >&2
+        exit 1 ;;
+esac
+tsb=$(awk -v d="$seg_dur" -v w="$win_size" 'BEGIN{ if (w+0 > 0) print d*w; else print -1 }')
+mkdir -p /etc/earshot
+printf 'PACKAGER=%s\nDASH_SEGDUR=%s\nDASH_TSB=%s\n' "$PACKAGER" "$seg_dur" "$tsb" > /etc/earshot/packager.env
+chmod 644 /etc/earshot/packager.env
+# GPAC's state file and the per-run FIFOs. Emptied at every start together
+# with the DASH folder: a new container start is a new manifest.
+mkdir -p /var/lib/earshot && (find /var/lib/earshot -mindepth 1 -delete 2>/dev/null || true) && chown nginx /var/lib/earshot
+unset seg_type seg_dur win_size tsb prev word
 
 # The token every RTMP publish must carry (nginx-no-ssl.conf, /auth), as
 # ?token= or as a relay's tcUrl. It is pasted into nginx's config between
@@ -84,7 +120,8 @@ fi
 # 30 s is what this image has always published (it was a build-time floor,
 # DASH_SPD_FLOOR, patched into the muxer up to FFmpeg 7.1; FFmpeg 9.1 has the
 # -suggested_presentation_delay option, so it is a run-time setting now, the
-# way packagers expose it). 0 gives ffmpeg's own value, the segment duration.
+# way packagers expose it). 0 gives ffmpeg's own value, the segment duration;
+# under PACKAGER=gpac, 0 leaves the attribute out.
 # Validated and exported here, before the envsubst calls below, for the same
 # reasons as DASH_NAME: nginx-rtmp starts the RTMP transcoder with an empty
 # environment, so the value reaches rtmp-transcode.sh as an argument, and
