@@ -12,6 +12,7 @@
 **
 
 !Dockerfile
+!patches/nginx-rtmp-frame-rate.patch
 !webtools
 !webtools/**
 # ...except a local install: the image runs its own `yarn`, and a node_modules

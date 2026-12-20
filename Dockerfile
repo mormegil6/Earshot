@@ -170,11 +170,16 @@ RUN cd /tmp && \
   tar zxf nginx-${NGINX_VERSION}.tar.gz && \
   rm nginx-${NGINX_VERSION}.tar.gz
 
-# Get nginx-rtmp module.
+# Get nginx-rtmp module, and keep the stream's frame rate as a double: v1.2.2
+# stores it as an integer, so 29.97 fps reached the transcoder as 29 and the
+# manifest said frameRate="29/1". The patch file says where the change comes
+# from (upstream pull request 463, never merged).
+COPY patches/nginx-rtmp-frame-rate.patch /tmp/
 RUN cd /tmp && \
   curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 -o v${NGINX_RTMP_VERSION}.tar.gz https://github.com/arut/nginx-rtmp-module/archive/v${NGINX_RTMP_VERSION}.tar.gz && \
   echo "${NGINX_RTMP_SHA256}  v${NGINX_RTMP_VERSION}.tar.gz" | sha256sum -c - && \
-  tar zxf v${NGINX_RTMP_VERSION}.tar.gz && rm v${NGINX_RTMP_VERSION}.tar.gz
+  tar zxf v${NGINX_RTMP_VERSION}.tar.gz && rm v${NGINX_RTMP_VERSION}.tar.gz && \
+  patch -d nginx-rtmp-module-${NGINX_RTMP_VERSION} -p1 < nginx-rtmp-frame-rate.patch
 
 # Compile nginx with nginx-rtmp module. Not --with-debug: in a debug build
 # nginx-rtmp's exec writes every command line it starts, the publish name
