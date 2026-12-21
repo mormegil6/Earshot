@@ -31,6 +31,7 @@ webtools/build
 !nginx-transcoder/direct-dash-gate.sh
 !nginx-transcoder/rtmp-transcode.sh
 !nginx-transcoder/dash-package.sh
+!nginx-transcoder/dash-end.sh
 !nginx-transcoder/loudness-meter.sh
 !nginx-transcoder/ssl-options
 !nginx-transcoder/ssl-options/**

@@ -1,0 +1,94 @@
+GPAC 372ac036e368 (master, 2026-12-17): not submitted upstream yet
+
+With a SegmentTimeline and $Number$ addressing, which earshot's file names
+need, GPAC left startNumber at 1 while the timeshift buffer removed the first
+entries of the timeline, so every player asked for segments that were gone as
+soon as a show ran longer than tsb (200 s): the picture stopped at that point
+(measured 2026-12-21). This moves startNumber with the purged entries, for the
+current Period and for past ones.
+
+The branch's unit test is left out: it builds only with `make unit_tests`,
+never into the gpac binary. Delete this file when GPAC merges the change and
+GPAC_COMMIT moves past it.
+
+Commits on the branch fix/timeline-start-number:
+  a275c026d dasher: move startNumber with a purged segment timeline
+diff --git a/src/filters/dasher.c b/src/filters/dasher.c
+index 2b462b3b9..adaa43edb 100644
+--- a/src/filters/dasher.c
++++ b/src/filters/dasher.c
+@@ -5506,8 +5506,21 @@ static void dasher_set_tsb_first_entry(GF_MPD_Representation *rep, GF_MPD_Adapta
+ 	}
+ }
+ 
+-static void dasher_purge_rep(GF_DasherCtx *ctx, GF_MPD_Representation *rep, GF_MPD_AdaptationSet *owned_set, u32 mpd_timescale, Double max_ptime, GF_DashStream *active_ds)
++//with a SegmentTimeline, the first S element is the segment numbered startNumber: when the first
++//entries of the timeline are purged, startNumber must move with them, in dynamic mode too,
++//otherwise $Number$ addressing points players at segments that are no longer there
++static void dasher_timeline_purged(GF_MPD_SegmentTemplate *seg_template, u32 nb_purged)
+ {
++	if (!seg_template || !seg_template->segment_timeline || !nb_purged) return;
++	//don't update an unset start number ((u32)-1), it would wrap around and be serialized
++	if (seg_template->start_number == (u32) -1) return;
++	seg_template->start_number += nb_purged;
++}
++
++//returns the number of segments purged
++static u32 dasher_purge_rep(GF_DasherCtx *ctx, GF_MPD_Representation *rep, GF_MPD_AdaptationSet *owned_set, u32 mpd_timescale, Double max_ptime, GF_DashStream *active_ds)
++{
++	u32 nb_purged = 0;
+ 	//get a target for file delete events
+ 	GF_DashStream *target_ds = active_ds;
+ 	if (!target_ds)
+@@ -5600,6 +5613,7 @@ static void dasher_purge_rep(GF_DasherCtx *ctx, GF_MPD_Representation *rep, GF_M
+ 				dasher_purge_segment_timeline(owned_set->segment_template->segment_timeline, sctx, active_ds ? GF_TRUE : GF_FALSE);
+ 			}
+ 		}
++		nb_purged++;
+ 		if (active_ds) {
+ 			active_ds->nb_segments_purged ++;
+ 			active_ds->dur_purged += dur;
+@@ -5614,6 +5628,7 @@ static void dasher_purge_rep(GF_DasherCtx *ctx, GF_MPD_Representation *rep, GF_M
+ 		gf_free(sctx);
+ 		gf_list_rem(rep->state_seg_list, 0);
+ 	}
++	return nb_purged;
+ }
+ 
+ static void dasher_purge_segments(GF_DasherCtx *ctx, u64 *period_dur)
+@@ -5683,7 +5698,10 @@ static void dasher_purge_segments(GF_DasherCtx *ctx, u64 *period_dur)
+ 				}
+ 				if (!mpd_timescale) mpd_timescale = 1;
+ 
+-				dasher_purge_rep(ctx, rep, set, mpd_timescale, max_ptime, NULL);
++				u32 nb_purged = dasher_purge_rep(ctx, rep, set, mpd_timescale, max_ptime, NULL);
++				//the set's timeline is purged once per representation, move its start number once
++				if (k==1) dasher_timeline_purged(set->segment_template, nb_purged);
++				dasher_timeline_purged(rep->segment_template, nb_purged);
+ 
+ 				//with keep_segs, expired segment contexts are kept in the list but are no longer serializable
+ 				if (gf_list_count(rep->state_seg_list) > (ctx->keep_segs ? rep->tsb_first_entry : 0))
+@@ -5720,16 +5738,15 @@ static void dasher_purge_segments(GF_DasherCtx *ctx, u64 *period_dur)
+ 		dasher_purge_rep(ctx, ds->rep, ds->owns_set ? ds->set : NULL, ds->mpd_timescale, max_ptime, ds);
+ 
+ 		if (max_rem_dur < ds->dur_purged*1000) max_rem_dur = (u64) (ds->dur_purged * 1000);
++		GF_MPD_SegmentTemplate *seg_template = NULL;
++		if (ds->owns_set && ds->set && ds->set->segment_template) seg_template = ds->set->segment_template;
++		else if (ds->rep && ds->rep->segment_template) seg_template = ds->rep->segment_template;
+ 		//final flush to static of live session: update start number
+-		if (ctx->dmode!=GF_MPD_TYPE_DYNAMIC) {
++		//with a segment timeline, the start number follows the purged entries at every purge
++		if ((ctx->dmode!=GF_MPD_TYPE_DYNAMIC) || (seg_template && seg_template->segment_timeline)) {
+ 			//don't update an unset start number ((u32)-1), it would wrap around and be serialized
+-			if (ds->owns_set && ds->set && ds->set->segment_template) {
+-				if (ds->set->segment_template->start_number != (u32) -1)
+-					ds->set->segment_template->start_number += ds->nb_segments_purged;
+-			} else if (ds->rep && ds->rep->segment_template) {
+-				if (ds->rep->segment_template->start_number != (u32) -1)
+-					ds->rep->segment_template->start_number += ds->nb_segments_purged;
+-			}
++			if (seg_template && (seg_template->start_number != (u32) -1))
++				seg_template->start_number += ds->nb_segments_purged;
+ 			ds->nb_segments_purged = 0;
+ 		}
+ 	}

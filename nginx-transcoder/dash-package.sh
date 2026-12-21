@@ -26,6 +26,13 @@
 # one state file and one manifest would overwrite each other's Periods. The
 # old ffmpeg then fails on its closed FIFO and exits.
 #
+# THE END OF A SHOW. A show is every run from the first after the container
+# start, or after the previous show's end, to the next end. Telemetry ends it
+# when the sender stops on purpose (dash-end.sh, dash_end_show below): GPAC's
+# dmode=dynlast turns the manifest static, which is the end signal both dash.js
+# versions act on, and the next run starts a new show, with a new manifest and
+# availabilityStartTime at the same address. A lost connection does not end it.
+#
 # THE PROCESS TREE. The script that sources this file starts GPAC in the
 # background and then execs ffmpeg, so the process nginx-rtmp or socat started
 # is still ffmpeg itself (the orphan watchdog in entrypoint.sh and the
@@ -60,6 +67,18 @@ dash_encode_flags() {
         esac
     done
     printf '%s\n' "$_out"
+}
+
+# THE FILE NAMES are ffmpeg's (init-streamN, chunk-streamN-NNNNN, N the
+# ffmpeg output stream: 0 the video, 1 the programme, 2 the keep-alive),
+# behind the run's name: telemetry's segment freshness and viewer count, the
+# loudness meter and the test scripts find the streams by them. GPAC would
+# number the Representations by track ID (1 to 3, in ffmpeg's -map order);
+# DASH_REPS gives them ffmpeg's numbers instead.
+DASH_REPS='#Representation=(ID=1)0,(ID=2)1,(ID=3)2'
+# dash_template RUN: the dasher's template option for a run's files.
+dash_template() {
+    printf '%s' "template=$1-\$Init=init-stream\$\$Segment=chunk-stream\$\$RepresentationID\$\$Segment=-\$\$Number%05d\$"
 }
 
 # dash_now: the wall clock in seconds with three decimals. busybox date has no
@@ -121,6 +140,23 @@ dash_start_packager() {
     mkdir -p "$DASH_STATE_DIR" || return 1
     exec 9>"$DASH_STATE_DIR/lock"
     flock 9
+    # An end was asked for: the run on air (the source this one replaces) is
+    # stopped at once, its GPAC writes its last segments, and the show ends
+    # before this run begins a new one.
+    if dash_end_requested; then
+        if dash_show_open; then
+            _old=$(cat "$DASH_STATE_DIR/gpac.pid" 2>/dev/null)
+            if [ -n "$_old" ] && kill -0 "$_old" 2>/dev/null; then
+                kill -INT "$_old" 2>/dev/null
+                _i=0
+                while kill -0 "$_old" 2>/dev/null && [ "$_i" -lt 30 ]; do sleep 0.1; _i=$((_i + 1)); done
+                kill -KILL "$_old" 2>/dev/null
+            fi
+            _dash_finish_show
+        else
+            rm -f "$DASH_STATE_DIR/end"
+        fi
+    fi
     # One writer. A run that has just ended finishes its last segments within
     # a second; one still being fed after 3 s is a takeover and is stopped.
     if [ -s "$DASH_STATE_DIR/gpac.pid" ]; then
@@ -135,6 +171,18 @@ dash_start_packager() {
             kill -KILL "$_old" 2>/dev/null
         fi
     fi
+    # The first run after an end starts a new show: GPAC finds no state and
+    # writes a new manifest. The ended show's files stay for 2 minutes, for
+    # players still playing out its last seconds (they are a suggested
+    # presentation delay behind), and are then removed.
+    if [ -e "$DASH_STATE_DIR/ended" ]; then
+        rm -f "$DASH_STATE_DIR/ended"
+        _old_files=$(cd "$_dir" && ls -d run[0-9]* 2>/dev/null | tr '\n' ' ')
+        if [ -n "$_old_files" ]; then
+            ( exec 9>&-; sleep 120; cd "$_dir" && rm -f $_old_files ) >/dev/null 2>&1 &
+        fi
+        echo "[packager] a new show begins" >&2
+    fi
     _n=$(( $(cat "$DASH_STATE_DIR/run" 2>/dev/null || echo 0) + 1 ))
     echo "$_n" > "$DASH_STATE_DIR/run"
     _run=$(printf 'run%04d' "$_n")
@@ -144,8 +192,11 @@ dash_start_packager() {
     # atomic: GPAC rewrites the manifest in place by default, and hoast-player's nginx then
     # serves it truncated (measured: "sendfile() reported ... truncated at 0"); with atomic it
     # writes a .gftmp file and renames it over the manifest
-    _opt="dmode=dynamic:segdur=$DASH_SEGDUR:stl:tsb=$DASH_TSB:profile=live:utcs=xsd@/time:atomic"
+    _opt="segdur=$DASH_SEGDUR:stl:tsb=$DASH_TSB:profile=live:utcs=xsd@/time:atomic"
     [ "$_spd" -gt 0 ] 2>/dev/null && _opt="$_opt:spd=$((_spd * 1000))"
+    # for dash_end_show, which has to call GPAC with the same settings
+    printf '%s\n' "$_opt" > "$DASH_STATE_DIR/opts"
+    printf '%s\n' "$_dir/$_name.mpd" > "$DASH_STATE_DIR/mpd"
     : > "$DASH_STATE_DIR/gpac.pid"
     (
         exec 9>&- 3<"$DASH_FIFO"
@@ -161,8 +212,114 @@ dash_start_packager() {
         # directory, which the RTMP transcoder's empty environment does not
         # name. The sh -c records GPAC's own pid for the next run's check.
         { cat "$_head"; exec cat <&3; } | sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$DASH_STATE_DIR/gpac.pid" \
-            gpac -p=0 -i "-:ext=mp4:alltk:#Period=$_run${_ps:+:#PStart=$_ps}" \
-            -o "$_dir/$_name.mpd:$_opt:state=$DASH_STATE_DIR/state.xml:template=$_run-\$RepresentationID\$-\$Init=init\$\$Number\$"
+            gpac -p=0 -i "-:ext=mp4:alltk:$DASH_REPS:#Period=$_run${_ps:+:#PStart=$_ps}" \
+            -o "$_dir/$_name.mpd:dmode=dynamic:$_opt:state=$DASH_STATE_DIR/state.xml:$(dash_template "$_run")"
     ) >&2 &
     exec 9>&-
+}
+
+# Ending a show. Telemetry asks for an end in two ways, both through
+# dash-end.sh. When a sender stops on purpose it runs `dash-end.sh`, which
+# ends the show at once. When a new source is about to take over (the owner
+# or a guest replacing the demo loop), it runs `dash-end.sh --mark` before
+# admitting it: that only leaves a request, because the run on air is still
+# being stopped, and the new source's run ends the old show before it begins
+# (dash_start_packager). Either way the end is done once, under the lock, by
+# whoever takes it first; a request older than 2 minutes is ignored.
+
+# dash_request_end: leaves an end request and prints its token.
+dash_request_end() {
+    mkdir -p "$DASH_STATE_DIR" || return 1
+    _tok="$$.$(date +%s)"
+    printf '%s\n' "$_tok" > "$DASH_STATE_DIR/end.tmp" && mv -f "$DASH_STATE_DIR/end.tmp" "$DASH_STATE_DIR/end"
+    printf '%s\n' "$_tok"
+}
+
+# dash_end_requested: true when a fresh end request is waiting (a stale one is
+# removed).
+dash_end_requested() {
+    [ -s "$DASH_STATE_DIR/end" ] || return 1
+    _at=$(sed -n 's/.*\.//p' "$DASH_STATE_DIR/end")
+    if [ $(( $(date +%s) - ${_at:-0} )) -gt 120 ]; then
+        echo "[packager] an end request over 2 minutes old is ignored" >&2
+        rm -f "$DASH_STATE_DIR/end"; return 1
+    fi
+    return 0
+}
+
+# dash_show_open: true while there is a show that has not ended.
+dash_show_open() {
+    [ -s "$DASH_STATE_DIR/state.xml" ] && [ ! -e "$DASH_STATE_DIR/ended" ]
+}
+
+# _dash_finish_show: the caller holds the lock and no GPAC is running.
+#
+# The manifest stays as the last run left it for DASH_END_DELAY seconds
+# (default 4, two minimumUpdatePeriods) after its last segment, and only then
+# turns static. The delay is for dash.js 4.x: on the switch to static it does
+# not read the static manifest (dash.js #4291, fixed in 5.x by #5077) and
+# plays only what it can still fetch from the dynamic one. Measured
+# 2026-12-21: dash.js 4.7.4 with its default settings ended 4 to 8 s early at
+# delays of 4 to 20 s, 5.3.0 played to the end every time, and hoast-player
+# (dash.js 4.7.4) played to the end of the timeline at 4 s, after a takeover and
+# after a stop. After the switch the lock is held 4 s more, so a next show cannot
+# replace the manifest before players have read the static one.
+_dash_finish_show() {
+    rm -f "$DASH_STATE_DIR/end"
+    sleep "${DASH_END_DELAY:-4}"
+    _run=$(printf 'run%04d' "$(cat "$DASH_STATE_DIR/run")")
+    _mpd=$(cat "$DASH_STATE_DIR/mpd")
+    # dynlast reloads the state and writes the last manifest. It still wants
+    # inputs with the run's tracks: the run's init segments, copied first so
+    # nothing GPAC writes can land on the files it reads. (The run's first
+    # bytes would not do: cut at 64 KiB, they are not a valid MP4 file.)
+    _args=''
+    for _f in "${_mpd%/*}/$_run"-init-stream*.mp4; do
+        [ -s "$_f" ] || continue
+        cp "$_f" "$DASH_STATE_DIR/${_f##*/}" && _args="$_args -i $DASH_STATE_DIR/${_f##*/}:$DASH_REPS:#Period=$_run"
+    done
+    if [ -z "$_args" ]; then
+        echo "[packager] cannot end the show: $_run has no init segments" >&2; return 1
+    fi
+    # GPAC reports the inputs' lack of samples as an error; it is expected here.
+    gpac -p=0 $_args \
+        -o "$_mpd:dmode=dynlast:$(cat "$DASH_STATE_DIR/opts"):state=$DASH_STATE_DIR/state.xml:$(dash_template "$_run")" 2>&1 \
+        | grep -v 'EOS found but no data sent' >&2
+    rm -f "$DASH_STATE_DIR"/run*-init-stream*.mp4
+    if ! grep -q 'type="static"' "$_mpd"; then
+        echo "[packager] cannot end the show: GPAC left the manifest dynamic" >&2; return 1
+    fi
+    mv -f "$DASH_STATE_DIR/state.xml" "$DASH_STATE_DIR/state-ended.xml"
+    : > "$DASH_STATE_DIR/ended"
+    echo "[packager] the show ended after $_run" >&2
+    sleep 4
+}
+
+# dash_end_show: dash-end.sh without --mark. Returns 0 when the show ended,
+# had ended, or another run ended it; 2 when a run is still on air after
+# 15 s, in which case the request stays for the next run.
+dash_end_show() {
+    [ "$PACKAGER" = gpac ] || return 0
+    _mine=$(dash_request_end) || return 1
+    exec 9>"$DASH_STATE_DIR/lock"
+    flock 9
+    # Someone else did the end while this waited for the lock.
+    if [ "$(cat "$DASH_STATE_DIR/end" 2>/dev/null)" != "$_mine" ]; then
+        exec 9>&-; return 0
+    fi
+    if ! dash_show_open; then
+        rm -f "$DASH_STATE_DIR/end"; echo "[packager] no show to end" >&2
+        exec 9>&-; return 0
+    fi
+    # The encoder has stopped; its GPAC writes the last segments and exits.
+    _old=$(cat "$DASH_STATE_DIR/gpac.pid" 2>/dev/null)
+    _i=0
+    while [ -n "$_old" ] && kill -0 "$_old" 2>/dev/null && [ "$_i" -lt 150 ]; do sleep 0.1; _i=$((_i + 1)); done
+    if [ -n "$_old" ] && kill -0 "$_old" 2>/dev/null; then
+        echo "[packager] a run is still on air (gpac pid $_old); the next run ends the show" >&2
+        exec 9>&-; return 2
+    fi
+    _dash_finish_show; _r=$?
+    exec 9>&-
+    return $_r
 }
