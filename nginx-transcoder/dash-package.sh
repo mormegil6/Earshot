@@ -18,8 +18,8 @@
 # buffer.
 #
 # The settings come from /etc/earshot/packager.env, which entrypoint.sh writes
-# from FFMPEG_FLAGS and DASH_SPD, because nginx-rtmp starts the RTMP transcoder
-# with an empty environment.
+# from FFMPEG_FLAGS, DASH_TITLE and DASH_INFO, because nginx-rtmp starts the
+# RTMP transcoder with an empty environment.
 #
 # ONE WRITER. A new run stops the GPAC process of the run before it, if that
 # is still writing (a takeover), before it allocates its Period: two dashers on
@@ -43,6 +43,8 @@ DASH_STATE_DIR=/var/lib/earshot
 PACKAGER=ffmpeg
 DASH_SEGDUR=5
 DASH_TSB=-1
+DASH_TITLE=''
+DASH_INFO=''
 [ -r /etc/earshot/packager.env ] && . /etc/earshot/packager.env
 
 # dash_encode_flags WORD...: prints the words of FFMPEG_FLAGS without ffmpeg's
@@ -79,6 +81,21 @@ DASH_REPS='#Representation=(ID=1)0,(ID=2)1,(ID=3)2'
 # dash_template RUN: the dasher's template option for a run's files.
 dash_template() {
     printf '%s' "template=$1-\$Init=init-stream\$\$Segment=chunk-stream\$\$RepresentationID\$\$Segment=-\$\$Number%05d\$"
+}
+
+# THE TITLE AND THE LINK (ProgramInformation's Title and moreInformationURL,
+# DASH_TITLE and DASH_INFO) go to GPAC in an option file, not in the option
+# string. GPAC splits the string at every colon and searches all of it for its
+# own keywords, so a text written there is cut or worse (measured with the
+# title last and its separator doubled, GPAC's escape: a colon at the end made
+# GPAC write no segments, ":gpac:" inside it no manifest). A line of an option
+# file that begins with a colon is one option up to the end of the line. The
+# file is named without a folder, because GPAC takes ":/" for part of the
+# option before it, so GPAC must run in DASH_STATE_DIR.
+# dash_program_opts: prints the file's lines.
+dash_program_opts() {
+    [ -z "$DASH_TITLE" ] || printf ':title=%s\n' "$DASH_TITLE"
+    [ -z "$DASH_INFO" ] || printf ':info=%s\n' "$DASH_INFO"
 }
 
 # dash_now: the wall clock in seconds with three decimals. busybox date has no
@@ -194,12 +211,15 @@ dash_start_packager() {
     # writes a .gftmp file and renames it over the manifest
     _opt="segdur=$DASH_SEGDUR:stl:tsb=$DASH_TSB:profile=live:utcs=xsd@/time:atomic"
     [ "$_spd" -gt 0 ] 2>/dev/null && _opt="$_opt:spd=$((_spd * 1000))"
+    dash_program_opts > "$DASH_STATE_DIR/program.opt"
+    [ -s "$DASH_STATE_DIR/program.opt" ] && _opt="$_opt:program.opt"
     # for dash_end_show, which has to call GPAC with the same settings
     printf '%s\n' "$_opt" > "$DASH_STATE_DIR/opts"
     printf '%s\n' "$_dir/$_name.mpd" > "$DASH_STATE_DIR/mpd"
     : > "$DASH_STATE_DIR/gpac.pid"
     (
         exec 9>&- 3<"$DASH_FIFO"
+        cd "$DASH_STATE_DIR" || exit 1
         _head="$DASH_STATE_DIR/$_run.head"
         dd bs=65536 count=1 <&3 >"$_head" 2>/dev/null
         [ -s "$_head" ] || exit 0
@@ -282,8 +302,9 @@ _dash_finish_show() {
         echo "[packager] cannot end the show: $_run has no init segments" >&2; return 1
     fi
     # GPAC reports the inputs' lack of samples as an error; it is expected here.
-    gpac -p=0 $_args \
-        -o "$_mpd:dmode=dynlast:$(cat "$DASH_STATE_DIR/opts"):state=$DASH_STATE_DIR/state.xml:$(dash_template "$_run")" 2>&1 \
+    # In DASH_STATE_DIR, where the options name program.opt.
+    ( cd "$DASH_STATE_DIR" && gpac -p=0 $_args \
+        -o "$_mpd:dmode=dynlast:$(cat "$DASH_STATE_DIR/opts"):state=$DASH_STATE_DIR/state.xml:$(dash_template "$_run")" ) 2>&1 \
         | grep -v 'EOS found but no data sent' >&2
     rm -f "$DASH_STATE_DIR"/run*-init-stream*.mp4
     if ! grep -q 'type="static"' "$_mpd"; then
