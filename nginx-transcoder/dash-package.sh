@@ -14,8 +14,10 @@
 # Periods are tied together by a GPAC state file that lives as long as the
 # container (entrypoint.sh wipes it with the DASH folder). A run that ends
 # early gets its Period@duration from the media it wrote (an Early Terminated
-# Period), and GPAC removes Periods and segments that leave the time-shift
-# buffer.
+# Period) in the state file at once, but in the public manifest only when the
+# next run's GPAC writes it; until then the manifest stays dynamic with the
+# Period open (measured 2026-12-22). GPAC removes Periods and segments that
+# leave the time-shift buffer.
 #
 # The settings come from /etc/earshot/packager.env, which entrypoint.sh writes
 # from FFMPEG_FLAGS, DASH_TITLE, DASH_INFO and DASH_UTC_URL, because nginx-rtmp starts the
@@ -37,7 +39,8 @@
 # background and then execs ffmpeg, so the process nginx-rtmp or socat started
 # is still ffmpeg itself (the orphan watchdog in entrypoint.sh and the
 # dashboard both look for it by name). When ffmpeg ends, GPAC reads the end of
-# the FIFO, writes the run's last segments and its Period@duration, and exits.
+# the FIFO, writes the run's last segments, records the Period@duration in its
+# state file, and exits without writing it into the public manifest.
 
 DASH_STATE_DIR=/var/lib/earshot
 PACKAGER=ffmpeg
