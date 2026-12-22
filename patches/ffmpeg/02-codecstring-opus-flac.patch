@@ -1,0 +1,259 @@
+FFmpeg 9.1: backport of FFmpeg PR 27032 (https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27032), open upstream, fixes FFmpeg issue 27029.
+Delete this patch when the earshot image moves to an FFmpeg release that carries it.
+
+RFC 6381 3.3: in ISO BMFF the codecs value starts with the sample entry, case sensitive, so Opus in fMP4 is "Opus".
+The tests/ref and libavformat/tests files of the upstream commit are left out: 9.1 has no codecstring test.
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bart=C5=82omiej=20Mr=C3=B3z?= <mormegil6@gmail.com>
+Date: Sun, 20 Dec 2026 01:45:37 +0100
+Subject: [PATCH 2/2] avformat/codecstring: signal Opus and FLAC by the segment
+ format
+
+For ISO BMFF, RFC 6381 3.3 makes the first element of a codecs value
+the sample entry, and the values are case sensitive. The sample
+entries are 'Opus' and 'fLaC', but dashenc and hlsenc wrote "opus"
+and "flac" for every segment type. Safari reports audio/mp4 with
+those as unsupported: dash.js drops the audio and the native HLS
+player fails the master playlist.
+
+dashenc and hlsenc now pass the segment format. MP4 and fMP4
+segments get "Opus" and "fLaC" whatever codec tag the input carried,
+since movenc writes those sample entries either way; WebM and
+MPEG-TS segments keep "opus" and "flac".
+
+av_mime_codec_str() has no segment format, so it writes "Opus" and
+"fLaC" when the codec tag is that sample entry. The MPEG-TS demuxer
+tags Opus 'Opus' from its registration descriptor, so ffprobe now
+reports "Opus" there too (ts-opus-demux).
+
+Fixes #27029
+
+Assisted-by: Fairy
+---
+ libavformat/avformat.h                 |  3 +++
+ libavformat/codecstring.c              | 19 +++++++++++-----
+ libavformat/dashenc.c                  |  6 +++--
+ libavformat/hlsenc.c                   |  9 ++++----
+ libavformat/internal.h                 |  3 ++-
+ tests/fate/dashenc.mak                 | 31 ++++++++++++++++++++++++++
+ tests/ref/fate/dash-hls-codecs-isobmff |  8 +++++++
+ tests/ref/fate/ts-opus-demux           |  2 +-
+ 8 files changed, 68 insertions(+), 13 deletions(-)
+ create mode 100644 tests/ref/fate/dash-hls-codecs-isobmff
+
+diff --git a/libavformat/avformat.h b/libavformat/avformat.h
+index 664a291ea4..54321fb839 100644
+--- a/libavformat/avformat.h
++++ b/libavformat/avformat.h
+@@ -3240,6 +3240,9 @@ struct AVBPrint;
+ /**
+  * Make a RFC 4281/6381 like string describing a codec for MIME types.
+  *
++ * The result can depend on the codec tag. Where a tag is used in more than one
++ * container, the result may need to be adapted for the intended MIME type.
++ *
+  * @param par pointer to an AVCodecParameters struct describing the codec
+  * @param frame_rate an AVRational for the frame rate, for deciding the
+  *                   right profile for video codecs. Pass an invalid
+diff --git a/libavformat/codecstring.c b/libavformat/codecstring.c
+index 6ecec13ed5..a976713923 100644
+--- a/libavformat/codecstring.c
++++ b/libavformat/codecstring.c
+@@ -40,8 +40,6 @@ static const struct codec_string {
+     { AV_CODEC_ID_VP8, "vp8" },
+     { AV_CODEC_ID_VP9, "vp9" },
+     { AV_CODEC_ID_VORBIS, "vorbis" },
+-    { AV_CODEC_ID_OPUS, "opus" },
+-    { AV_CODEC_ID_FLAC, "flac" },
+     { AV_CODEC_ID_NONE }
+ };
+ 
+@@ -62,7 +60,8 @@ static void set_vp9_codec_str(void *logctx, const AVCodecParameters *par,
+ }
+ 
+ int ff_make_codec_str(void *logctx, const AVCodecParameters *par,
+-                      const AVRational *frame_rate, struct AVBPrint *out)
++                      const AVRational *frame_rate, int isobmff,
++                      struct AVBPrint *out)
+ {
+     int i;
+ 
+@@ -77,7 +76,12 @@ int ff_make_codec_str(void *logctx, const AVCodecParameters *par,
+             return 0;
+         }
+ 
+-    if (par->codec_id == AV_CODEC_ID_H264) {
++    if (par->codec_id == AV_CODEC_ID_OPUS) {
++        // ISO BMFF uses the case-sensitive sample entry (RFC 6381 3.3).
++        av_bprintf(out, "%s", isobmff ? "Opus" : "opus");
++    } else if (par->codec_id == AV_CODEC_ID_FLAC) {
++        av_bprintf(out, "%s", isobmff ? "fLaC" : "flac");
++    } else if (par->codec_id == AV_CODEC_ID_H264) {
+         // RFC 6381
+         uint8_t *data = par->extradata;
+         if (data) {
+@@ -233,5 +237,10 @@ int ff_make_codec_str(void *logctx, const AVCodecParameters *par,
+ int av_mime_codec_str(const AVCodecParameters *par,
+                       AVRational frame_rate, struct AVBPrint *out)
+ {
+-    return ff_make_codec_str(NULL, par, &frame_rate, out);
++    int isobmff = (par->codec_id == AV_CODEC_ID_OPUS &&
++                   par->codec_tag == MKTAG('O','p','u','s')) ||
++                  (par->codec_id == AV_CODEC_ID_FLAC &&
++                   par->codec_tag == MKTAG('f','L','a','C'));
++
++    return ff_make_codec_str(NULL, par, &frame_rate, isobmff, out);
+ }
+diff --git a/libavformat/dashenc.c b/libavformat/dashenc.c
+index 39d1bbbf8d..8a8b723586 100644
+--- a/libavformat/dashenc.c
++++ b/libavformat/dashenc.c
+@@ -1607,7 +1607,8 @@ static int dash_init(AVFormatContext *s)
+         }
+ 
+         av_bprint_init_for_buffer(&buffer, os->codec_str, sizeof(os->codec_str));
+-        ff_make_codec_str(s, st->codecpar, &st->avg_frame_rate, &buffer);
++        ff_make_codec_str(s, st->codecpar, &st->avg_frame_rate,
++                          os->segment_type == SEGMENT_TYPE_MP4, &buffer);
+         os->first_pts = AV_NOPTS_VALUE;
+         os->max_pts = AV_NOPTS_VALUE;
+         os->last_dts = AV_NOPTS_VALUE;
+@@ -1745,7 +1746,8 @@ static int update_stream_extradata(AVFormatContext *s, OutputStream *os,
+     memcpy(par->extradata, extradata, extradata_size);
+ 
+     av_bprint_init_for_buffer(&buffer, os->codec_str, sizeof(os->codec_str));
+-    ff_make_codec_str(s, par, frame_rate, &buffer);
++    ff_make_codec_str(s, par, frame_rate,
++                      os->segment_type == SEGMENT_TYPE_MP4, &buffer);
+ 
+     return 0;
+ }
+diff --git a/libavformat/hlsenc.c b/libavformat/hlsenc.c
+index e35af34d23..8eb490157c 100644
+--- a/libavformat/hlsenc.c
++++ b/libavformat/hlsenc.c
+@@ -350,7 +350,7 @@ static void set_http_options(AVFormatContext *s, AVDictionary **options, HLSCont
+         av_dict_set(options, "headers", c->headers, 0);
+ }
+ 
+-static void write_codec_attr(AVStream *st, VariantStream *vs)
++static void write_codec_attr(AVStream *st, VariantStream *vs, int isobmff)
+ {
+     int codec_strlen = strlen(vs->codec_attr);
+     char attr[32];
+@@ -363,7 +363,7 @@ static void write_codec_attr(AVStream *st, VariantStream *vs)
+ 
+     av_bprint_init_for_buffer(&buffer, attr, sizeof(attr));
+     if (ff_make_codec_str(vs->avf, st->codecpar, &st->avg_frame_rate,
+-                          &buffer) < 0)
++                          isobmff, &buffer) < 0)
+         goto fail;
+ 
+     // Don't write the same attribute multiple times
+@@ -2323,6 +2323,7 @@ fail:
+ static int hls_write_header(AVFormatContext *s)
+ {
+     HLSContext *hls = s->priv_data;
++    int isobmff = hls->segment_type == SEGMENT_TYPE_FMP4;
+     int ret, i, j;
+     VariantStream *vs = NULL;
+ 
+@@ -2362,7 +2363,7 @@ static int hls_write_header(AVFormatContext *s)
+                 outer_st->codecpar->codec_tag != MKTAG('h','v','c','1')) {
+                 av_log(s, AV_LOG_WARNING, "Stream HEVC is not hvc1, you should use tag:v hvc1 to set it.\n");
+             }
+-            write_codec_attr(outer_st, vs);
++            write_codec_attr(outer_st, vs, isobmff);
+ 
+         }
+         /* Update the Codec Attr string for the mapped audio groups */
+@@ -2372,7 +2373,7 @@ static int hls_write_header(AVFormatContext *s)
+                 if (!vs_agroup->has_video && !vs_agroup->has_subtitle &&
+                     vs_agroup->agroup &&
+                     !av_strcasecmp(vs_agroup->agroup, vs->agroup)) {
+-                    write_codec_attr(vs_agroup->streams[0], vs);
++                    write_codec_attr(vs_agroup->streams[0], vs, isobmff);
+                 }
+             }
+         }
+diff --git a/libavformat/internal.h b/libavformat/internal.h
+index 53dc7b939b..be4605b3fc 100644
+--- a/libavformat/internal.h
++++ b/libavformat/internal.h
+@@ -712,7 +712,8 @@ int ff_parse_opts_from_query_string(void *obj, const char *str, int allow_unknow
+  * @return <0 on error
+  */
+ int ff_make_codec_str(void *logctx, const AVCodecParameters *par,
+-                      const AVRational *frame_rate, struct AVBPrint *out);
++                      const AVRational *frame_rate, int isobmff,
++                      struct AVBPrint *out);
+ 
+ /**
+  * Allocate copy of a structure and copy contents of an AVBPrint buffer to the
+diff --git a/tests/fate/dashenc.mak b/tests/fate/dashenc.mak
+index 74ca345f18..f37bc0f913 100644
+--- a/tests/fate/dashenc.mak
++++ b/tests/fate/dashenc.mak
+@@ -57,5 +57,36 @@ fate-dash-bitstream-switching: CMD = mkdir -p $(DASH_BSS_DIR) && \
+ 	-f dash $(TARGET_PATH)/$(DASH_BSS_DIR)/m.mpd && \
+ 	sed -n "s/.*\(id=\"[0-9]*\" contentType=\"[a-z]*\"\).*\(bitstreamSwitching=\"[a-z]*\"\).*/\1 \2/p" $(DASH_BSS_DIR)/m.mpd
+ 
++# RFC 6381 3.3: in ISO BMFF the codecs value starts with the sample entry, so
++# Opus is "Opus" and FLAC "fLaC" there, while WebM and MPEG-TS keep "opus".
++# Supply tags with the other spelling in some cases to check that the
++# segment type determines the manifest spelling.
++DASH_CODECS_DIR = tests/data/fate/dash-hls-codecs-isobmff.dir
++DASH_CODECS_OPUS = -filter_complex "sine=sample_rate=48000:duration=1,aresample,aformat=sample_fmts=fltp" -c:a opus -strict experimental -b:a 32k
++FATE_DASHENC_LAVFI-$(call ALLYES, SINE_FILTER ARESAMPLE_FILTER AFORMAT_FILTER OPUS_ENCODER FLAC_ENCODER DASH_MUXER MP4_MUXER WEBM_MUXER HLS_MUXER MPEGTS_MUXER FILE_PROTOCOL) += fate-dash-hls-codecs-isobmff
++fate-dash-hls-codecs-isobmff: CLEANFILES = $(DASH_CODECS_DIR)/*
++fate-dash-hls-codecs-isobmff: CMD = mkdir -p $(DASH_CODECS_DIR) && \
++	ffmpeg $(DASH_CODECS_OPUS) -f dash -dash_segment_type mp4 -hls_playlist 1 \
++	-hls_master_name mp4.m3u8 $(TARGET_PATH)/$(DASH_CODECS_DIR)/mp4.mpd && \
++	ffmpeg $(DASH_CODECS_OPUS) -tag:a Opus -f dash -dash_segment_type webm \
++	-init_seg_name webm-init.\$$ext\$$ -media_seg_name webm-\$$Number\$$.\$$ext\$$ \
++	$(TARGET_PATH)/$(DASH_CODECS_DIR)/webm.mpd && \
++	ffmpeg $(DASH_CODECS_OPUS) -tag:a opus -f hls -hls_segment_type fmp4 -master_pl_name fmp4.m3u8 \
++	-hls_fmp4_init_filename fmp4-init.mp4 -hls_segment_filename $(TARGET_PATH)/$(DASH_CODECS_DIR)/fmp4-%d.m4s \
++	$(TARGET_PATH)/$(DASH_CODECS_DIR)/fmp4-media.m3u8 && \
++	ffmpeg $(DASH_CODECS_OPUS) -tag:a Opus -f hls -hls_segment_type mpegts -master_pl_name ts.m3u8 \
++	-hls_segment_filename $(TARGET_PATH)/$(DASH_CODECS_DIR)/ts-%d.ts \
++	$(TARGET_PATH)/$(DASH_CODECS_DIR)/ts-media.m3u8 && \
++	ffmpeg -filter_complex "sine=sample_rate=48000:duration=1" -c:a flac -tag:a flac -f dash -dash_segment_type mp4 \
++	-hls_playlist 1 -hls_master_name flac-mp4.m3u8 \
++	-init_seg_name flac-init.\$$ext\$$ -media_seg_name flac-\$$Number\$$.\$$ext\$$ \
++	$(TARGET_PATH)/$(DASH_CODECS_DIR)/flac-mp4.mpd && \
++	ffmpeg -filter_complex "sine=sample_rate=48000:duration=1" -c:a flac -f hls -hls_segment_type fmp4 \
++	-master_pl_name flac-fmp4.m3u8 -hls_fmp4_init_filename flac-fmp4-init.mp4 \
++	-hls_segment_filename $(TARGET_PATH)/$(DASH_CODECS_DIR)/flac-fmp4-%d.m4s \
++	$(TARGET_PATH)/$(DASH_CODECS_DIR)/flac-fmp4-media.m3u8 && \
++	for f in mp4.mpd mp4.m3u8 webm.mpd fmp4.m3u8 ts.m3u8 flac-mp4.mpd flac-mp4.m3u8 flac-fmp4.m3u8; do \
++	sed -n "s/.*\([Cc][Oo][Dd][Ee][Cc][Ss]=\"[^\"]*\"\).*/$$f \1/p" $(DASH_CODECS_DIR)/$$f; done
++
+ FATE_FFMPEG += $(FATE_DASHENC_LAVFI-yes)
+ fate-dashenc: $(FATE_DASHENC_LAVFI-yes)
+diff --git a/tests/ref/fate/dash-hls-codecs-isobmff b/tests/ref/fate/dash-hls-codecs-isobmff
+new file mode 100644
+index 0000000000..7ce4ddec4d
+--- /dev/null
++++ b/tests/ref/fate/dash-hls-codecs-isobmff
+@@ -0,0 +1,8 @@
++mp4.mpd codecs="Opus"
++mp4.m3u8 CODECS="Opus"
++webm.mpd codecs="opus"
++fmp4.m3u8 CODECS="Opus"
++ts.m3u8 CODECS="opus"
++flac-mp4.mpd codecs="fLaC"
++flac-mp4.m3u8 CODECS="fLaC"
++flac-fmp4.m3u8 CODECS="fLaC"
+diff --git a/tests/ref/fate/ts-opus-demux b/tests/ref/fate/ts-opus-demux
+index 8953f10b93..7b816668be 100644
+--- a/tests/ref/fate/ts-opus-demux
++++ b/tests/ref/fate/ts-opus-demux
+@@ -510,5 +510,5 @@ packet|codec_type=audio|stream_index=0|pts=914400|pts_time=10.160000|dts=914400|
+ packet|codec_type=audio|stream_index=0|pts=916200|pts_time=10.180000|dts=916200|dts_time=10.180000|duration=1800|duration_time=0.020000|size=760|pos=508728|flags=K__|data_hash=CRC32:fdf0ce4a|side_datum/mpegts_stream_id:side_data_type=MPEGTS Stream ID|side_datum/mpegts_stream_id:id=189
+ packet|codec_type=audio|stream_index=0|pts=918000|pts_time=10.200000|dts=918000|dts_time=10.200000|duration=1800|duration_time=0.020000|size=761|pos=510044|flags=K__|data_hash=CRC32:75113c11|side_datum/mpegts_stream_id:side_data_type=MPEGTS Stream ID|side_datum/mpegts_stream_id:id=189
+ packet|codec_type=audio|stream_index=0|pts=919800|pts_time=10.220000|dts=919800|dts_time=10.220000|duration=1800|duration_time=0.020000|size=759|pos=510984|flags=K__|data_hash=CRC32:59fc266f|side_datum/mpegts_stream_id:side_data_type=MPEGTS Stream ID|side_datum/mpegts_stream_id:id=189
+-stream|index=0|codec_name=opus|profile=unknown|level=-99|codec_type=audio|codec_tag_string=Opus|codec_tag=0x7375704f|mime_codec_string=opus|sample_fmt=fltp|sample_rate=48000|channels=8|channel_layout=7.1|bits_per_sample=0|initial_padding=0|seek_preroll=0|ts_id=51338|ts_packetsize=188|id=0x44|r_frame_rate=0/0|avg_frame_rate=0/0|time_base=1/90000|start_pts=0|start_time=0.000000|duration_ts=919800|duration=10.220000|bit_rate=N/A|max_bit_rate=N/A|bits_per_raw_sample=N/A|nb_frames=N/A|nb_read_frames=N/A|nb_read_packets=512|extradata_size=29|extradata_hash=CRC32:6d6089a7|disposition:default=0|disposition:dub=0|disposition:original=0|disposition:comment=0|disposition:lyrics=0|disposition:karaoke=0|disposition:forced=0|disposition:hearing_impaired=0|disposition:visual_impaired=0|disposition:clean_effects=0|disposition:attached_pic=0|disposition:timed_thumbnails=0|disposition:non_diegetic=0|disposition:captions=0|disposition:descriptions=0|disposition:metadata=0|disposition:dependent=0|disposition:still_image=0|disposition:multilayer=0
++stream|index=0|codec_name=opus|profile=unknown|level=-99|codec_type=audio|codec_tag_string=Opus|codec_tag=0x7375704f|mime_codec_string=Opus|sample_fmt=fltp|sample_rate=48000|channels=8|channel_layout=7.1|bits_per_sample=0|initial_padding=0|seek_preroll=0|ts_id=51338|ts_packetsize=188|id=0x44|r_frame_rate=0/0|avg_frame_rate=0/0|time_base=1/90000|start_pts=0|start_time=0.000000|duration_ts=919800|duration=10.220000|bit_rate=N/A|max_bit_rate=N/A|bits_per_raw_sample=N/A|nb_frames=N/A|nb_read_frames=N/A|nb_read_packets=512|extradata_size=29|extradata_hash=CRC32:6d6089a7|disposition:default=0|disposition:dub=0|disposition:original=0|disposition:comment=0|disposition:lyrics=0|disposition:karaoke=0|disposition:forced=0|disposition:hearing_impaired=0|disposition:visual_impaired=0|disposition:clean_effects=0|disposition:attached_pic=0|disposition:timed_thumbnails=0|disposition:non_diegetic=0|disposition:captions=0|disposition:descriptions=0|disposition:metadata=0|disposition:dependent=0|disposition:still_image=0|disposition:multilayer=0
+ format|filename=test-8-7.1.opus-small.ts|nb_streams=1|nb_programs=1|nb_stream_groups=0|format_name=mpegts|start_time=0.000000|duration=10.220000|size=512000|bit_rate=400782|probe_score=50

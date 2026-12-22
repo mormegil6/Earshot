@@ -13,6 +13,8 @@
 
 !Dockerfile
 !patches/nginx-rtmp-frame-rate.patch
+!patches/ffmpeg
+!patches/ffmpeg/**
 !patches/gpac
 !patches/gpac/**
 !webtools
