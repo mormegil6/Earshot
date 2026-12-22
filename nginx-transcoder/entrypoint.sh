@@ -81,6 +81,21 @@ case "$PACKAGER" in
         echo "[earshot] PACKAGER must be ffmpeg or gpac (got: $PACKAGER)" >&2
         exit 1 ;;
 esac
+# How nginx-rtmp stops the RTMP transcoder when its publisher leaves (the
+# exec_kill_signal line in both nginx configurations). Under ffmpeg's packager
+# SIGTERM: ffmpeg then writes its last segment and the final, static manifest
+# (ISO/IEC 23009-1:2019 5.4.1); after SIGKILL, nginx-rtmp's default, players
+# were left with a dynamic manifest promising segments that never came.
+# Under GPAC SIGKILL stays: a terminated ffmpeg went on writing into the FIFO
+# for longer than the 3 s the next run waits for it, so that run stopped the
+# old GPAC (measured 2026-12-22: first segment after 20 s instead of 16, and a
+# run lost with "no init segments"). The likely cause is that ffmpeg runs a
+# few seconds ahead of the wall clock while GPAC reads at wall-clock pace.
+case "$PACKAGER" in
+    gpac) EXEC_KILL_SIGNAL=kill ;;
+    *) EXEC_KILL_SIGNAL=term ;;
+esac
+export EXEC_KILL_SIGNAL
 seg_dur=${seg_dur:-5} win_size=${win_size:-0}
 case "$seg_dur$win_size" in
     *[!0-9.]*)
