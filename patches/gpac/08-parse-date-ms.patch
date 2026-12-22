@@ -1,0 +1,29 @@
+GPAC 372ac036e368 (master, 2026-12-17): gpac/gpac#4213, the fix for #4212
+
+GPAC read the seconds of a date into a float and truncated the fraction, so
+about half of all millisecond values came back 1 ms lower (53.843 as .842).
+The dasher reloads MPD@availabilityStartTime from its state file at every
+encoder run and writes it again, so one show's manifest changed its
+availabilityStartTime by 1 ms per run, up to 4 ms (measured 2026-12-21 on
+unpatched master: 19 of 40 shows). This rounds to the nearest millisecond.
+
+The branch's unit test is left out: it builds only with `make unit_tests`,
+never into the gpac binary. Delete this file when GPAC merges the change and
+GPAC_COMMIT moves past it.
+
+Commits on the branch fix/parse-date-ms-2:
+  8bf09c381 utils: round the milliseconds of a parsed date
+diff --git a/src/utils/os_divers.c b/src/utils/os_divers.c
+index 105f671..73bb260 100644
+--- a/src/utils/os_divers.c
++++ b/src/utils/os_divers.c
+@@ -3104,7 +3104,8 @@ u64 gf_net_parse_date(const char *val)
+ 		current_time = current_time + diff;
+ 	}
+ 	current_time *= 1000;
+-	ms = (u32) ( (secs - (u32) secs) * 1000);
++	//secs is a float, 53.843 is read as 53.84299850: round to the millisecond, do not truncate
++	ms = (u32) ( (secs - (u32) secs) * 1000 + 0.5);
+ 	return current_time + ms;
+ }
+ 
