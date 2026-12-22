@@ -74,8 +74,9 @@
 # The programme is Opus channel mapping family 2 (RFC 8486, ambisonic channels in
 # ACN order) on both shapes, 16 and 4 channels being full orders; rtmp-transcode.sh
 # says why the RTMP route can only do the same for full orders.
-# -utc_timing_url /time writes the manifest's UTCTiming element, the clock a
-# live player sets itself by (nginx answers /time), and the presentation delay
+# -utc_timing_url writes the manifest's UTCTiming element, the clock a live
+# player sets itself by (nginx answers /time; DASH_UTC_URL in the entrypoint
+# says which address names it), and the presentation delay
 # is DASH_SPD from the entrypoint (it says why); both sit before $FFMPEG_FLAGS,
 # as on the RTMP route, so the same option there replaces either. Under
 # PACKAGER=gpac both are GPAC's options instead (dash-package.sh).
@@ -116,9 +117,13 @@ for h in srt-gateway srt-gateway-owner; do
             muxopts='-movflags +frag_keyframe+empty_moov+default_base_moof'
         else
             exec 1>> "$LOG"
-            dashopts="-utc_timing_url /time -suggested_presentation_delay ${DASH_SPD:-30}" outfmt=dash
+            dashopts="-utc_timing_url $DASH_UTC_URL -suggested_presentation_delay ${DASH_SPD:-30}" outfmt=dash
             out="/opt/data/dash/${DASH_NAME}.mpd" muxopts=''
         fi
+        # $dashopts and $flags are split at spaces on purpose, but never
+        # expanded as file names: DASH_UTC_URL may hold ? and * (a query
+        # string), and /t* would otherwise reach ffmpeg as /tmp.
+        set -f
         case "$SHAPE" in
             4x4)
                 exec ffmpeg -hide_banner -loglevel warning -stats \

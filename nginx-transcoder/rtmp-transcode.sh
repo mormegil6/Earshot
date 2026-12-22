@@ -65,8 +65,9 @@
 # after the programme's -b:a:0, so a -b:a there still overrides the rate, and
 # before the keep-alive's options, so it cannot inflate the silent track.
 #
-# -utc_timing_url /time writes the manifest's UTCTiming element, the clock a
-# live player sets itself by; nginx answers /time (nginx.conf). The presentation
+# -utc_timing_url writes the manifest's UTCTiming element, the clock a live
+# player sets itself by; nginx answers /time (nginx.conf), and DASH_UTC_URL in
+# the entrypoint says which address names it. The presentation
 # delay is DASH_SPD from the entrypoint (it says why). Both sit before
 # ${FFMPEG_FLAGS} too, so the same option there replaces either. Under
 # PACKAGER=gpac both are GPAC's options instead (utcs and spd in
@@ -122,10 +123,14 @@ if [ "$PACKAGER" = gpac ]; then
     dashopts='' outfmt=mp4 out=pipe:1
     muxopts='-movflags +frag_keyframe+empty_moov+default_base_moof'
 else
-    dashopts="-utc_timing_url /time -suggested_presentation_delay $spd" outfmt=dash out="$outdir/$dash.mpd"
+    dashopts="-utc_timing_url $DASH_UTC_URL -suggested_presentation_delay $spd" outfmt=dash out="$outdir/$dash.mpd"
     muxopts=''
 fi
 
+# The option strings below are split at spaces on purpose, but never
+# expanded as file names: DASH_UTC_URL may hold ? and * (a query string),
+# and /t* would otherwise reach ffmpeg as /tmp.
+set -f
 exec ffmpeg -analyzeduration 10M ${playpath:+-rtmp_playpath} ${playpath:+"$playpath"} -i "$src" \
     -f lavfi -i anullsrc=r=48000:cl=stereo \
     -map 0:v:0 -map 0:a:0 -map 1:a:0 -strict -2 \

@@ -18,7 +18,7 @@
 # buffer.
 #
 # The settings come from /etc/earshot/packager.env, which entrypoint.sh writes
-# from FFMPEG_FLAGS, DASH_TITLE and DASH_INFO, because nginx-rtmp starts the
+# from FFMPEG_FLAGS, DASH_TITLE, DASH_INFO and DASH_UTC_URL, because nginx-rtmp starts the
 # RTMP transcoder with an empty environment.
 #
 # ONE WRITER. A new run stops the GPAC process of the run before it, if that
@@ -45,6 +45,7 @@ DASH_SEGDUR=5
 DASH_TSB=-1
 DASH_TITLE=''
 DASH_INFO=''
+DASH_UTC_URL=/time
 [ -r /etc/earshot/packager.env ] && . /etc/earshot/packager.env
 
 # dash_encode_flags WORD...: prints the words of FFMPEG_FLAGS without ffmpeg's
@@ -83,19 +84,25 @@ dash_template() {
     printf '%s' "template=$1-\$Init=init-stream\$\$Segment=chunk-stream\$\$RepresentationID\$\$Segment=-\$\$Number%05d\$"
 }
 
-# THE TITLE AND THE LINK (ProgramInformation's Title and moreInformationURL,
-# DASH_TITLE and DASH_INFO) go to GPAC in an option file, not in the option
-# string. GPAC splits the string at every colon and searches all of it for its
-# own keywords, so a text written there is cut or worse (measured with the
-# title last and its separator doubled, GPAC's escape: a colon at the end made
-# GPAC write no segments, ":gpac:" inside it no manifest). A line of an option
-# file that begins with a colon is one option up to the end of the line. The
-# file is named without a folder, because GPAC takes ":/" for part of the
-# option before it, so GPAC must run in DASH_STATE_DIR.
+# THE TITLE, THE LINK AND THE CLOCK (ProgramInformation's Title and
+# moreInformationURL, DASH_TITLE and DASH_INFO, and UTCTiming's address,
+# DASH_UTC_URL) go to GPAC in an option file, not in the option string. GPAC
+# splits the string at every colon and searches all of it for its own
+# keywords, so a text written there is cut or worse (measured with the title
+# last and its separator doubled, GPAC's escape: a colon at the end made GPAC
+# write no segments, ":gpac:" inside it no manifest). A line of an option file
+# that begins with a colon is one option up to the end of the line, colons
+# included (measured 2026-12-22: https://h:8443/a:b/time?x=1:2 came out whole
+# in UTCTiming, while on the command line GPAC cut it at a:b). The file is
+# named without a folder, because GPAC takes ":/" for part of the option
+# before it, so GPAC must run in DASH_STATE_DIR.
 # dash_program_opts: prints the file's lines.
 dash_program_opts() {
     [ -z "$DASH_TITLE" ] || printf ':title=%s\n' "$DASH_TITLE"
     [ -z "$DASH_INFO" ] || printf ':info=%s\n' "$DASH_INFO"
+    # local@ (patch 06): written into UTCTiming without being fetched; GPAC
+    # cannot fetch https:// here, and a failed fetch drops the element
+    printf ':utcs=xsd@local@%s\n' "$DASH_UTC_URL"
 }
 
 # dash_now: the wall clock in seconds with three decimals. busybox date has no
@@ -209,10 +216,10 @@ dash_start_packager() {
     # atomic: GPAC rewrites the manifest in place by default, and hoast-player's nginx then
     # serves it truncated (measured: "sendfile() reported ... truncated at 0"); with atomic it
     # writes a .gftmp file and renames it over the manifest
-    _opt="segdur=$DASH_SEGDUR:stl:tsb=$DASH_TSB:profile=live:utcs=xsd@/time:atomic"
+    _opt="segdur=$DASH_SEGDUR:stl:tsb=$DASH_TSB:profile=live:atomic"
     [ "$_spd" -gt 0 ] 2>/dev/null && _opt="$_opt:spd=$((_spd * 1000))"
     dash_program_opts > "$DASH_STATE_DIR/program.opt"
-    [ -s "$DASH_STATE_DIR/program.opt" ] && _opt="$_opt:program.opt"
+    _opt="$_opt:program.opt"
     # for dash_end_show, which has to call GPAC with the same settings
     printf '%s\n' "$_opt" > "$DASH_STATE_DIR/opts"
     printf '%s\n' "$_dir/$_name.mpd" > "$DASH_STATE_DIR/mpd"

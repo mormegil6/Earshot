@@ -133,13 +133,35 @@ if [ "${#DASH_INFO}" -gt 500 ]; then
     echo "[earshot] DASH_INFO may be at most 500 characters long" >&2
     exit 1
 fi
-# packager.env is read by a shell, so the two texts go in between single
+# The address the live manifest gives players for the time (its UTCTiming
+# element, urn:mpeg:dash:utc:http-xsdate:2014): nginx answers /time on this
+# host. ISO/IEC 23009-1 5.8.5.7 wants an absolute http:// or https:// URL
+# there, so a public deployment sets its own, e.g. https://example.org/time;
+# the default /time, which dash.js resolves against the manifest's address,
+# is for a stack without a public name. Neither packager fetches it: ffmpeg
+# never does, and GPAC is told not to (utcs=xsd@local@, patch 06).
+DASH_UTC_URL="${DASH_UTC_URL:-/time}"
+case "$DASH_UTC_URL" in
+    *[!!-~]*|*::*|*[\"\'\<\>\&\\\`]*)
+        echo "[earshot] DASH_UTC_URL must be an address in printable ASCII without spaces, quotes, < > & \\ \` and two colons in a row (got: $DASH_UTC_URL)" >&2
+        exit 1 ;;
+    http://?*|https://?*|/*) ;;
+    *)
+        echo "[earshot] DASH_UTC_URL must be an http:// or https:// address, or a path starting with / (got: $DASH_UTC_URL)" >&2
+        exit 1 ;;
+esac
+if [ "${#DASH_UTC_URL}" -gt 500 ]; then
+    echo "[earshot] DASH_UTC_URL may be at most 500 characters long" >&2
+    exit 1
+fi
+# packager.env is read by a shell, so the texts go in between single
 # quotes, with every single quote of their own written as '\''.
 shq() { printf "'"; printf '%s' "$1" | sed "s/'/'\\\\''/g"; printf "'"; }
 mkdir -p /etc/earshot
 {
     printf 'PACKAGER=%s\nDASH_SEGDUR=%s\nDASH_TSB=%s\n' "$PACKAGER" "$seg_dur" "$tsb"
     printf 'DASH_TITLE=%s\nDASH_INFO=%s\n' "$(shq "$DASH_TITLE")" "$(shq "$DASH_INFO")"
+    printf 'DASH_UTC_URL=%s\n' "$(shq "$DASH_UTC_URL")"
 } > /etc/earshot/packager.env
 chmod 644 /etc/earshot/packager.env
 # GPAC's state file and the per-run FIFOs. Emptied at every start together
