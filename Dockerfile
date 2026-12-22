@@ -210,8 +210,9 @@ RUN cd /tmp/nginx-${NGINX_VERSION} && \
 # says why). It is built from source, not taken from Alpine's package, because
 # the multi-Period live use needs fixes that no GPAC release carries yet. The
 # build takes a pinned commit of GPAC's master and applies patches/gpac/ in
-# order; each patch file names the upstream pull request it comes from and is
-# deleted when GPAC merges it and GPAC_COMMIT moves past it.
+# order; each patch file names the upstream pull request it comes from, or
+# says it has not been submitted yet, and is deleted when GPAC merges it and
+# GPAC_COMMIT moves past it.
 #
 # One static gpac binary with zlib and nothing else: the dasher, the MP4 reader
 # and writer and the file and pipe I/O are all the packager uses, and a library
