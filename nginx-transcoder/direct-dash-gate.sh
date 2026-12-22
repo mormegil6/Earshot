@@ -122,7 +122,9 @@ for h in srt-gateway srt-gateway-owner; do
         fi
         # $dashopts and $flags are split at spaces on purpose, but never
         # expanded as file names: DASH_UTC_URL may hold ? and * (a query
-        # string), and /t* would otherwise reach ffmpeg as /tmp.
+        # string), and /t* would otherwise reach ffmpeg as /tmp. Both audio
+        # tracks are tagged zxx, "no linguistic content", for the manifest's
+        # @lang (DASH-IF IOP 4.3 3.2.4; rtmp-transcode.sh says more).
         set -f
         case "$SHAPE" in
             4x4)
@@ -133,6 +135,7 @@ for h in srt-gateway srt-gateway-owner; do
                   -filter_complex "[0:a:0][0:a:1][0:a:2][0:a:3]join=inputs=4:channel_layout=hexadecagonal:map=${JOIN_MAP}[a]" \
                   -map 0:v:0 -map "[a]" -map 1:a:0 -tag:v "$VTAG" -strict -2 \
                   -c:a:0 libopus -mapping_family:a:0 2 -b:a:0 1536k -shortest \
+                  -metadata:s:a:0 language=zxx -metadata:s:a:1 language=zxx \
                   $dashopts $flags -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
                   -f "$outfmt" $muxopts "$out" 2>> "$LOG"
                 ;;
@@ -143,6 +146,7 @@ for h in srt-gateway srt-gateway-owner; do
                   -f lavfi -i anullsrc=r=48000:cl=stereo \
                   -map 0:v:0 -map 0:a:0 -map 1:a:0 -tag:v "$VTAG" -strict -2 \
                   -c:a:0 libopus -mapping_family:a:0 2 -b:a:0 384k -shortest \
+                  -metadata:s:a:0 language=zxx -metadata:s:a:1 language=zxx \
                   $dashopts $flags -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
                   -f "$outfmt" $muxopts "$out" 2>> "$LOG"
                 ;;

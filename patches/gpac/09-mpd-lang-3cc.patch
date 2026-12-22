@@ -1,0 +1,27 @@
+GPAC 372ac036e368 (master, 2026-12-17): not yet submitted upstream
+
+DASH-IF IOP 4.3 3.2.4 requires @lang on every audio Adaptation Set. Our
+audio carries no speech, so the transcoder tags both audio tracks with the
+ISO 639-2 code zxx ("no linguistic content"). GPAC's MPD writer replaces a
+3-letter code by its 2-letter equivalent, and for a language without one
+(zxx, mul, mis, ...) the table holds an empty string, so the manifest got
+lang="" (measured 2026-12-22), which is not a valid RFC 5646 tag. This keeps
+the 3-letter code when the 2-letter one is empty. Delete this file when GPAC
+merges the change and GPAC_COMMIT moves past it.
+
+Commits on the branch fix/mpd-lang-3cc:
+  8e0d3f580 mpd: keep the 3-letter code for languages with no 2-letter code
+diff --git a/src/media_tools/mpd.c b/src/media_tools/mpd.c
+index d14d4e19e..29694949b 100644
+--- a/src/media_tools/mpd.c
++++ b/src/media_tools/mpd.c
+@@ -3410,7 +3410,8 @@ static void mpd_print_lang(FILE *out, const char *attVal, const char *attName)
+ 			s32 res = gf_lang_find(attVal);
+ 			if (res>0) {
+ 				const char *lang = gf_lang_get_2cc(res);
+-				if (lang) attVal = lang;
++				//keep the 3-letter code for languages with no 2-letter code (zxx, mul, ...)
++				if (lang && lang[0]) attVal = lang;
+ 			}
+ 		}
+ 	}

@@ -130,10 +130,14 @@ fi
 # The option strings below are split at spaces on purpose, but never
 # expanded as file names: DASH_UTC_URL may hold ? and * (a query string),
 # and /t* would otherwise reach ffmpeg as /tmp.
+# Both audio tracks are tagged zxx, ISO 639-2 "no linguistic content":
+# DASH-IF IOP 4.3 3.2.4 requires @lang on every audio Adaptation Set, and
+# the DASH muxer and GPAC both take it from the track's language.
 set -f
 exec ffmpeg -analyzeduration 10M ${playpath:+-rtmp_playpath} ${playpath:+"$playpath"} -i "$src" \
     -f lavfi -i anullsrc=r=48000:cl=stereo \
     -map 0:v:0 -map 0:a:0 -map 1:a:0 -strict -2 \
     -c:a:0 libopus -mapping_family:a:0 "$family" -b:a:0 "$rate" -shortest \
+    -metadata:s:a:0 language=zxx -metadata:s:a:1 language=zxx \
     $dashopts "$@" -c:a:1 "$keepalive" -b:a:1 8k -ac:a:1 2 \
     -f "$outfmt" $muxopts "$out"
