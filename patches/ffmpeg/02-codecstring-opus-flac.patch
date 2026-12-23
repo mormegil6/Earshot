@@ -7,7 +7,7 @@ The tests/ref and libavformat/tests files of the upstream commit are left out: 9
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Bart=C5=82omiej=20Mr=C3=B3z?= <mormegil6@gmail.com>
 Date: Sun, 20 Dec 2026 01:45:37 +0100
-Subject: [PATCH 2/2] avformat/codecstring: signal Opus and FLAC by the segment
+Subject: [PATCH] avformat/codecstring: signal Opus and FLAC by the segment
  format
 
 For ISO BMFF, RFC 6381 3.3 makes the first element of a codecs value
@@ -106,10 +106,10 @@ index 6ecec13ed5..a976713923 100644
 +    return ff_make_codec_str(NULL, par, &frame_rate, isobmff, out);
  }
 diff --git a/libavformat/dashenc.c b/libavformat/dashenc.c
-index 39d1bbbf8d..8a8b723586 100644
+index 5004767796..4cec3c671c 100644
 --- a/libavformat/dashenc.c
 +++ b/libavformat/dashenc.c
-@@ -1607,7 +1607,8 @@ static int dash_init(AVFormatContext *s)
+@@ -1574,7 +1574,8 @@ static int dash_init(AVFormatContext *s)
          }
  
          av_bprint_init_for_buffer(&buffer, os->codec_str, sizeof(os->codec_str));
@@ -119,7 +119,7 @@ index 39d1bbbf8d..8a8b723586 100644
          os->first_pts = AV_NOPTS_VALUE;
          os->max_pts = AV_NOPTS_VALUE;
          os->last_dts = AV_NOPTS_VALUE;
-@@ -1745,7 +1746,8 @@ static int update_stream_extradata(AVFormatContext *s, OutputStream *os,
+@@ -1712,7 +1713,8 @@ static int update_stream_extradata(AVFormatContext *s, OutputStream *os,
      memcpy(par->extradata, extradata, extradata_size);
  
      av_bprint_init_for_buffer(&buffer, os->codec_str, sizeof(os->codec_str));
@@ -192,12 +192,12 @@ index 53dc7b939b..be4605b3fc 100644
  /**
   * Allocate copy of a structure and copy contents of an AVBPrint buffer to the
 diff --git a/tests/fate/dashenc.mak b/tests/fate/dashenc.mak
-index 74ca345f18..f37bc0f913 100644
+index 268d293fb6..4b44b9a0d6 100644
 --- a/tests/fate/dashenc.mak
 +++ b/tests/fate/dashenc.mak
 @@ -57,5 +57,36 @@ fate-dash-bitstream-switching: CMD = mkdir -p $(DASH_BSS_DIR) && \
  	-f dash $(TARGET_PATH)/$(DASH_BSS_DIR)/m.mpd && \
- 	sed -n "s/.*\(id=\"[0-9]*\" contentType=\"[a-z]*\"\).*\(bitstreamSwitching=\"[a-z]*\"\).*/\1 \2/p" $(DASH_BSS_DIR)/m.mpd
+ 	sed -n -e "s/.*\(id=\"[0-9]*\" contentType=\"[a-z]*\"\).*\(bitstreamSwitching=\"[a-z]*\"\).*/\1 \2/p" -e t -e "s/.*<AdaptationSet \(id=\"[0-9]*\" contentType=\"[a-z]*\"\).*/\1/p" $(DASH_BSS_DIR)/m.mpd
  
 +# RFC 6381 3.3: in ISO BMFF the codecs value starts with the sample entry, so
 +# Opus is "Opus" and FLAC "fLaC" there, while WebM and MPEG-TS keep "opus".
@@ -257,3 +257,6 @@ index 8953f10b93..7b816668be 100644
 -stream|index=0|codec_name=opus|profile=unknown|level=-99|codec_type=audio|codec_tag_string=Opus|codec_tag=0x7375704f|mime_codec_string=opus|sample_fmt=fltp|sample_rate=48000|channels=8|channel_layout=7.1|bits_per_sample=0|initial_padding=0|seek_preroll=0|ts_id=51338|ts_packetsize=188|id=0x44|r_frame_rate=0/0|avg_frame_rate=0/0|time_base=1/90000|start_pts=0|start_time=0.000000|duration_ts=919800|duration=10.220000|bit_rate=N/A|max_bit_rate=N/A|bits_per_raw_sample=N/A|nb_frames=N/A|nb_read_frames=N/A|nb_read_packets=512|extradata_size=29|extradata_hash=CRC32:6d6089a7|disposition:default=0|disposition:dub=0|disposition:original=0|disposition:comment=0|disposition:lyrics=0|disposition:karaoke=0|disposition:forced=0|disposition:hearing_impaired=0|disposition:visual_impaired=0|disposition:clean_effects=0|disposition:attached_pic=0|disposition:timed_thumbnails=0|disposition:non_diegetic=0|disposition:captions=0|disposition:descriptions=0|disposition:metadata=0|disposition:dependent=0|disposition:still_image=0|disposition:multilayer=0
 +stream|index=0|codec_name=opus|profile=unknown|level=-99|codec_type=audio|codec_tag_string=Opus|codec_tag=0x7375704f|mime_codec_string=Opus|sample_fmt=fltp|sample_rate=48000|channels=8|channel_layout=7.1|bits_per_sample=0|initial_padding=0|seek_preroll=0|ts_id=51338|ts_packetsize=188|id=0x44|r_frame_rate=0/0|avg_frame_rate=0/0|time_base=1/90000|start_pts=0|start_time=0.000000|duration_ts=919800|duration=10.220000|bit_rate=N/A|max_bit_rate=N/A|bits_per_raw_sample=N/A|nb_frames=N/A|nb_read_frames=N/A|nb_read_packets=512|extradata_size=29|extradata_hash=CRC32:6d6089a7|disposition:default=0|disposition:dub=0|disposition:original=0|disposition:comment=0|disposition:lyrics=0|disposition:karaoke=0|disposition:forced=0|disposition:hearing_impaired=0|disposition:visual_impaired=0|disposition:clean_effects=0|disposition:attached_pic=0|disposition:timed_thumbnails=0|disposition:non_diegetic=0|disposition:captions=0|disposition:descriptions=0|disposition:metadata=0|disposition:dependent=0|disposition:still_image=0|disposition:multilayer=0
  format|filename=test-8-7.1.opus-small.ts|nb_streams=1|nb_programs=1|nb_stream_groups=0|format_name=mpegts|start_time=0.000000|duration=10.220000|size=512000|bit_rate=400782|probe_score=50
+-- 
+2.98.0
+

@@ -123,7 +123,7 @@ RUN cd /tmp/ && \
 # Two fixes submitted to FFmpeg and not yet in a release, applied in order with
 # no fuzz (GNU patch -F0, so a patch that no longer fits stops the build). Each
 # patch file names its upstream pull request; delete it when a release carries
-# it. 01: bitstreamSwitching="true" only when it holds (PR 27036). 02: the
+# it. 01: no bitstreamSwitching attribute (PR 27036). 02: the
 # codecs value "Opus", the ISO BMFF sample entry, in fMP4 manifests (PR 27032).
 COPY patches/ffmpeg/ /tmp/ffmpeg-patches/
 RUN for p in /tmp/ffmpeg-patches/*.patch; do patch -d /tmp/ffmpeg-${FFMPEG_VERSION} -p1 -F0 < "$p" || exit 1; done
