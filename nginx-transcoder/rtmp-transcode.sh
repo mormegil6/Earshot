@@ -121,7 +121,11 @@ if [ "$PACKAGER" = gpac ]; then
     dash_start_packager "$outdir" "$dash" "$spd" || exit 1
     exec 1>"$DASH_FIFO"
     dashopts='' outfmt=mp4 out=pipe:1
-    muxopts='-movflags +frag_keyframe+empty_moov+default_base_moof'
+    # delay_moov, not empty_moov: the moov is written once the first fragment
+    # is complete, so it carries the edit lists (the Opus pre-skip, the video's
+    # composition delay). With empty_moov there are none and the sound came
+    # 15 to 39 ms early against the picture (flash and beep, 2026-12-23).
+    muxopts='-movflags +frag_keyframe+delay_moov+default_base_moof'
 else
     dashopts="-utc_timing_url $DASH_UTC_URL -suggested_presentation_delay $spd" outfmt=dash out="$outdir/$dash.mpd"
     muxopts=''
