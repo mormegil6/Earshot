@@ -22,12 +22,17 @@ decode error in Chrome and Safari MSE, a stall in Firefox).
 Equal codec parameters are not enough to keep the promise: segment
 boundaries, WebM track numbers, a global sidx and settings outside
 the extradata, such as the PCM channel count or the MJPEG picture
-size, can all differ between Representations. A set with one
-Representation keeps it trivially, but there it tells a player
-nothing, and the DASH-IF conformance tool still applies the switching
-rules of DASH-IF IOP 4.3 (6.2.5.2) to it, which an avc1 track with an
-edit list fails. The attribute is optional and its absence makes no
-promise, so leave it out.
+size, can all differ between Representations.
+
+A set with one Representation keeps it trivially, but for AVC and
+HEVC the flag brings further rules with it: DASH-IF IOP 4.3 (6.2.5.2)
+requires the avc3 or hev1 sample entry and no edit lists in a live
+video Adaptation Set marked "true". dashenc writes avc1 and, with
+B-frames, an edit list, so even a single H.264 Representation marked
+"true" does not conform.
+
+The attribute is optional and its absence makes no promise, so leave
+it out.
 
 Fixes #27019
 ---
