@@ -346,8 +346,10 @@ dash_end_show() {
     _mine=$(dash_request_end) || return 1
     exec 9>"$DASH_STATE_DIR/lock"
     flock 9
-    # Someone else did the end while this waited for the lock.
+    # Someone else did the end while this waited for the lock. Said aloud, like
+    # every other outcome here: telemetry asks again when it hears nothing.
     if [ "$(cat "$DASH_STATE_DIR/end" 2>/dev/null)" != "$_mine" ]; then
+        echo "[packager] another request ended the show" >&2
         exec 9>&-; return 0
     fi
     if ! dash_show_open; then

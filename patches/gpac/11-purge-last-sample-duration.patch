@@ -1,0 +1,49 @@
+GPAC 372ac036e368 (master, 2026-12-17): not yet submitted upstream
+
+Reading fragmented MP4 from a pipe, GPAC drops samples it has read from the
+front of its table and then gave the last one left the duration of the one
+before it. The last sample of a fragment is longer where the stream has a gap,
+so the gap was lost and the rest of that track came out early, for the rest of
+the run: the picture ran ahead of the sound by 2 s for each 2 s of video a
+sender had lost (measured 2026-12-24: a 267 s show with two such gaps ended
+4 s early in the picture). The demo clip has a gap of a few milliseconds at
+each wrap: 30 wraps with RTMP's timestamps put the picture 0.45 s ahead.
+
+The branch's unit test is left out: it builds only with `make unit_tests`,
+never into the gpac binary. Delete this file when GPAC merges the change and
+GPAC_COMMIT moves past it.
+
+Commits on the branch fix/purge-last-sample-duration:
+  5a45a479e isomedia: keep the last sample's duration when purging samples
+diff --git a/src/isomedia/stbl_write.c b/src/isomedia/stbl_write.c
+index d50ebf409..e4b1685c8 100644
+--- a/src/isomedia/stbl_write.c
++++ b/src/isomedia/stbl_write.c
+@@ -1211,11 +1211,14 @@ GF_Err stbl_RemoveDTS(GF_SampleTableBox *stbl, u32 sampleNumber, u32 nb_samples,
+ 		}
+ 
+ 		for (i=1; i<tot_samples; i++) {
+-			if (i+1 == tot_samples) {
++			//purging the first samples does not change the duration of the last one, which may be longer than
++			//the one before (gap in the timeline of a fragmented file) and gives the start of the next fragment
++			u64 next_dts = (i+1 < tot_samples) ? DTSs[i+1] : curDTS;
++			if ((i+1 == tot_samples) && (nb_samples==1)) {
+ 				//and by default, our last sample has the same delta as the prev
+ 				stts->entries[j].sampleCount++;
+ 				sampNum ++;
+-			} else if (DTSs[i+1] - DTSs[i] == stts->entries[j].sampleDelta) {
++			} else if (next_dts - DTSs[i] == stts->entries[j].sampleDelta) {
+ 				stts->entries[j].sampleCount += 1;
+ 				sampNum ++;
+ 			} else {
+@@ -1227,8 +1230,8 @@ GF_Err stbl_RemoveDTS(GF_SampleTableBox *stbl, u32 sampleNumber, u32 nb_samples,
+ 				}
+ 				j++;
+ 				stts->entries[j].sampleCount = 1;
+-				stts->entries[j].sampleDelta = (u32) (DTSs[i+1] - DTSs[i]);
+-				gf_assert(stts->entries[j].sampleDelta || !DTSs[i+1]);
++				stts->entries[j].sampleDelta = (u32) (next_dts - DTSs[i]);
++				gf_assert(stts->entries[j].sampleDelta || !next_dts);
+ 				sampNum ++;
+ 			}
+ 		}
