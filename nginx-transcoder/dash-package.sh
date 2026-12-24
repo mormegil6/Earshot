@@ -298,9 +298,12 @@ dash_show_open() {
 #
 # The manifest stays as the last run left it for DASH_END_DELAY seconds
 # (default 4, two minimumUpdatePeriods) after its last segment, and only then
-# turns static. The delay is for dash.js 4.x: on the switch to static it does
-# not read the static manifest (dash.js #4291, fixed in 5.x by #5077) and
-# plays only what it can still fetch from the dynamic one. Measured
+# turns static. The delay is for dash.js before 5.2.1: on the switch to static
+# it does not read the static manifest (dash.js #4291, fixed by #5077) and
+# plays only what it can still fetch from the dynamic one. hoast-player carries
+# the fix from v1.7.3 and played to the end at 0 s too (2026-12-24, 8 of 8
+# show ends); the delay stays for pages loaded before an upgrade and for other
+# players. Measured
 # 2026-12-21: dash.js 4.7.4 with its default settings ended 4 to 8 s early at
 # delays of 4 to 20 s, 5.3.0 played to the end every time, and hoast-player
 # (dash.js 4.7.4) played to the end of the timeline at 4 s, after a takeover and
