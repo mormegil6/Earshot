@@ -126,7 +126,7 @@ RUN cd /tmp/ && \
 # it. 01: no bitstreamSwitching attribute (PR 27036). 02: the
 # codecs value "Opus", the ISO BMFF sample entry, in fMP4 manifests (PR 27032).
 COPY patches/ffmpeg/ /tmp/ffmpeg-patches/
-RUN for p in /tmp/ffmpeg-patches/*.patch; do patch -d /tmp/ffmpeg-${FFMPEG_VERSION} -p1 -F0 < "$p" || exit 1; done
+RUN for p in /tmp/ffmpeg-patches/*.patch; do [ -e "$p" ] || continue; patch -d /tmp/ffmpeg-${FFMPEG_VERSION} -p1 -F0 < "$p" || exit 1; done
 
 # --enable-nonfree gates GPL-incompatible libraries (e.g. libfdk_aac); this
 # build links none of them, so the flag is a no-op that only marks the binary
@@ -227,7 +227,7 @@ RUN cd /tmp && \
     curl -fsSL --retry 5 --retry-all-errors --retry-delay 15 -o gpac.tar.gz https://github.com/gpac/gpac/archive/${GPAC_COMMIT}.tar.gz && \
     echo "${GPAC_SHA256}  gpac.tar.gz" | sha256sum -c - && \
     mkdir gpac && tar -xzf gpac.tar.gz --strip-components=1 -C gpac && rm gpac.tar.gz && \
-    for p in /tmp/gpac-patches/*.patch; do patch -d gpac -p1 -F0 < "$p" || exit 1; done && \
+    for p in /tmp/gpac-patches/*.patch; do [ -e "$p" ] || continue; patch -d gpac -p1 -F0 < "$p" || exit 1; done && \
     cd gpac && \
     ./configure --prefix=/opt/gpac --static-bin --use-zlib=system && \
     make -j4 && install -D -m 755 bin/gcc/gpac /opt/gpac/bin/gpac && \

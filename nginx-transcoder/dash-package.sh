@@ -233,6 +233,13 @@ dash_start_packager() {
         _head="$DASH_STATE_DIR/$_run.head"
         dd bs=65536 count=1 <&3 >"$_head" 2>/dev/null
         [ -s "$_head" ] || exit 0
+        # The check that this is still the newest run and the start of its
+        # GPAC happen under the lock, until GPAC's pid is recorded. Otherwise
+        # a takeover could find gpac.pid empty (this run still analysing),
+        # and this run pass its check before the takeover bumps the count:
+        # two GPACs on one manifest and state file.
+        exec 9>"$DASH_STATE_DIR/lock"
+        flock 9
         # A newer run began while this ffmpeg was still analysing its input:
         # leave the manifest to it (this ffmpeg then fails on the closed FIFO).
         [ "$(cat "$DASH_STATE_DIR/run")" = "$_n" ] || exit 0
@@ -241,9 +248,14 @@ dash_start_packager() {
         # -p=0: no GPAC profile, so nothing is read from or written to a home
         # directory, which the RTMP transcoder's empty environment does not
         # name. The sh -c records GPAC's own pid for the next run's check.
-        { cat "$_head"; exec cat <&3; } | sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$DASH_STATE_DIR/gpac.pid" \
+        # Neither side of the pipe keeps fd 9, or GPAC would hold the lock.
+        { cat "$_head"; exec cat <&3; } 9>&- | sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$DASH_STATE_DIR/gpac.pid" \
             gpac -p=0 -i "-:ext=mp4:alltk:$DASH_REPS:#Period=$_run${_ps:+:#PStart=$_ps}" \
-            -o "$_dir/$_name.mpd:dmode=dynamic:$_opt:state=$DASH_STATE_DIR/state.xml:$(dash_template "$_run")"
+            -o "$_dir/$_name.mpd:dmode=dynamic:$_opt:state=$DASH_STATE_DIR/state.xml:$(dash_template "$_run")" 9>&- &
+        _i=0
+        while [ ! -s "$DASH_STATE_DIR/gpac.pid" ] && [ "$_i" -lt 50 ]; do sleep 0.1; _i=$((_i + 1)); done
+        exec 9>&-
+        wait
     ) >&2 &
     exec 9>&-
 }
