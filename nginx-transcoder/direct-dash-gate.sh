@@ -129,14 +129,31 @@ for h in srt-gateway srt-gateway-owner; do
         # string), and /t* would otherwise reach ffmpeg as /tmp. Both audio
         # tracks are tagged zxx, "no linguistic content", for the manifest's
         # @lang (DASH-IF IOP 4.3 3.2.4; rtmp-transcode.sh says more).
+        # A NETWORK THAT LOSES DATA. What SRT cannot get back within its latency
+        # reaches ffmpeg as a hole in the transport stream, and the programme's
+        # 16 channels are four AAC tracks that join puts together by counting
+        # samples, not by their times. A frame lost from one track moved its
+        # four channels 21 ms against the other twelve until the session ended,
+        # with nothing in any log (measured 2026-12-24: 3 packets of 188 bytes
+        # cut out, channels 8 to 11 43 ms early from there on). FILL puts
+        # silence where a track has a hole of more than 16 ms (a frame is 21.3
+        # ms), or drops what overlaps, before the join; first_pts=0 does the
+        # same for a track that starts late. It never resamples: sound without
+        # holes comes out bit for bit the same. -drop_changed drops a damaged
+        # frame that decodes to another channel layout, where ffmpeg would
+        # rebuild the filters for it, fail and end the session ("Unknown
+        # channel layouts not supported"). No aformat here: the join takes the
+        # channels by number, and a layout forced on them would remix a sender
+        # that labels its tracks quad.
+        FILL=aresample=async=1:min_hard_comp=0.016:first_pts=0
         set -f
         case "$SHAPE" in
             4x4)
                 exec ffmpeg -hide_banner -loglevel warning -stats \
                   -analyzeduration 10M -probesize 20M \
-                  -f mpegts -i pipe:0 \
+                  -drop_changed:a 1 -f mpegts -i pipe:0 \
                   -f lavfi -i anullsrc=r=48000:cl=stereo \
-                  -filter_complex "[0:a:0][0:a:1][0:a:2][0:a:3]join=inputs=4:channel_layout=hexadecagonal:map=${JOIN_MAP}[a]" \
+                  -filter_complex "[0:a:0]${FILL}[t0];[0:a:1]${FILL}[t1];[0:a:2]${FILL}[t2];[0:a:3]${FILL}[t3];[t0][t1][t2][t3]join=inputs=4:channel_layout=hexadecagonal:map=${JOIN_MAP}[a]" \
                   -map 0:v:0 -map "[a]" -map 1:a:0 -tag:v "$VTAG" -strict -2 \
                   -c:a:0 libopus -mapping_family:a:0 2 -b:a:0 1536k -shortest \
                   -metadata:s:a:0 language=zxx -metadata:s:a:1 language=zxx \
@@ -146,9 +163,10 @@ for h in srt-gateway srt-gateway-owner; do
             1x4)
                 exec ffmpeg -hide_banner -loglevel warning -stats \
                   -analyzeduration 10M -probesize 20M \
-                  -f mpegts -i pipe:0 \
+                  -drop_changed:a 1 -f mpegts -i pipe:0 \
                   -f lavfi -i anullsrc=r=48000:cl=stereo \
                   -map 0:v:0 -map 0:a:0 -map 1:a:0 -tag:v "$VTAG" -strict -2 \
+                  -filter:a:0 "$FILL" \
                   -c:a:0 libopus -mapping_family:a:0 2 -b:a:0 384k -shortest \
                   -metadata:s:a:0 language=zxx -metadata:s:a:1 language=zxx \
                   $dashopts $flags -c:a:1 "${KEEPALIVE_CODEC:-aac}" -b:a:1 8k -ac:a:1 2 \
