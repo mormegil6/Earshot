@@ -1,0 +1,76 @@
+GPAC 372ac036e368 (master, 2026-12-17): not yet submitted upstream
+
+A Period that is leaving the time shift buffer lost its tracks one at a time.
+The tracks of a Period do not end at the same moment, so the one that ended
+first ran out of segments one manifest before the others, and for that one
+manifest (2 s here) its SegmentTimeline had no S element. The DASH schema
+requires at least one, and dash.js 4.7.4 stops updating its DVR window on such
+a manifest without saying so. If the sender was lost at that moment, the page
+ran past the end of the stale window and dash.js then moved it 30 s back
+(seen 2026-12-22, reproduced 2026-12-26). A Period now keeps the last segment
+of each track until the whole Period is out of the buffer, and then goes at
+once.
+
+Delete this file when GPAC merges the change and GPAC_COMMIT moves past it.
+
+Commits on the branch fix/empty-timeline-past-period (written on plain master;
+this file is the same change on top of patch 07, which touches the same lines):
+  b938e22c3 dasher: keep the last segment of each representation until a past period leaves the timeshift buffer
+diff --git a/src/filters/dasher.c b/src/filters/dasher.c
+index 5b16ede13..43989a241 100644
+--- a/src/filters/dasher.c
++++ b/src/filters/dasher.c
+@@ -5580,7 +5580,7 @@ static void dasher_reload_timeline_start_number(GF_MPD *mpd)
+ //owned_set: the set whose timeline and segment list are purged with this representation, NULL if another representation does it
+ //ssr_set: the set whose SSR mode decides if the sub-segment files are deleted
+ //returns the number of segments removed from the manifest, negative if keep_segs lists hidden segments again
+-static s32 dasher_purge_rep(GF_DasherCtx *ctx, GF_MPD_Representation *rep, GF_MPD_AdaptationSet *owned_set, GF_MPD_AdaptationSet *ssr_set, u32 mpd_timescale, Double max_ptime, GF_DashStream *active_ds)
++static s32 dasher_purge_rep(GF_DasherCtx *ctx, GF_MPD_Representation *rep, GF_MPD_AdaptationSet *owned_set, GF_MPD_AdaptationSet *ssr_set, u32 mpd_timescale, Double max_ptime, Bool keep_last, GF_DashStream *active_ds)
+ {
+ 	s32 nb_purged = 0;
+ 	//with keep_segs, the segments already hidden from the manifest
+@@ -5609,6 +5609,12 @@ static s32 dasher_purge_rep(GF_DasherCtx *ctx, GF_MPD_Representation *rep, GF_MP
+ 		/*not yet flushed*/
+ 		else if (active_ds && gf_list_find(active_ds->pending_segment_states, sctx)>=0) {
+ 			keep_seg = GF_TRUE;
++		}
++		//past period not yet out of the timeshift buffer: keep the last segment of each representation.
++		//Representations do not end at the same time, and purging each on its own leaves the one ending first
++		//with an empty SegmentTimeline (or SegmentList) until the last segment of the others expires
++		else if (keep_last && !gf_list_get(rep->state_seg_list, state_idx+1)) {
++			keep_seg = GF_TRUE;
+ 		} else {
+ 			time = (Double) sctx->time;
+ 			time /= mpd_timescale;
+@@ -5754,8 +5760,12 @@ static void dasher_purge_segments(GF_DasherCtx *ctx, u64 *period_dur)
+ 		max_ptime /= 1000;
+ 		//we add half a bit to force purging last seg
+ 		max_ptime += 0.2;
+-		if (min_valid_mpd_time_prev < max_ptime)
++		//the period is out of the timeshift buffer once the buffer starts after its end
++		Bool keep_last = GF_FALSE;
++		if (min_valid_mpd_time_prev < max_ptime) {
+ 			max_ptime = min_valid_mpd_time_prev;
++			keep_last = GF_TRUE;
++		}
+ 
+ 		u32 j=0;
+ 		GF_MPD_AdaptationSet *set;
+@@ -5775,7 +5785,7 @@ static void dasher_purge_segments(GF_DasherCtx *ctx, u64 *period_dur)
+ 				//as in the current period, what the set shares (its timeline) is purged once, with its first representation
+ 				//the sub-segment files are deleted for every representation, as before
+ 				GF_MPD_AdaptationSet *owned_set = (k==1) ? set : NULL;
+-				s32 nb_purged = dasher_purge_rep(ctx, rep, owned_set, set, mpd_timescale, max_ptime, NULL);
++				s32 nb_purged = dasher_purge_rep(ctx, rep, owned_set, set, mpd_timescale, max_ptime, keep_last, NULL);
+ 				if (dasher_rep_has_timeline(rep, set)) {
+ 					if (owned_set) dasher_move_start_number(set->segment_template, nb_purged);
+ 					dasher_move_start_number(rep->segment_template, nb_purged);
+@@ -5814,7 +5824,7 @@ static void dasher_purge_segments(GF_DasherCtx *ctx, u64 *period_dur)
+ 			max_ptime = min_valid_mpd_time_current;
+ 
+ 		GF_MPD_AdaptationSet *owned_set = ds->owns_set ? ds->set : NULL;
+-		s32 nb_purged = dasher_purge_rep(ctx, ds->rep, owned_set, owned_set, ds->mpd_timescale, max_ptime, ds);
++		s32 nb_purged = dasher_purge_rep(ctx, ds->rep, owned_set, owned_set, ds->mpd_timescale, max_ptime, GF_FALSE, ds);
+ 
+ 		if (max_rem_dur < ds->dur_purged*1000) max_rem_dur = (u64) (ds->dur_purged * 1000);
+ 		//with a segment timeline, the start number follows the timeline at every purge
