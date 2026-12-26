@@ -1,5 +1,5 @@
-FFmpeg 9.1: backport of FFmpeg PR 27032 (https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27032), open upstream, fixes FFmpeg issue 27029.
-Delete this patch when the earshot image moves to an FFmpeg release that carries it.
+FFmpeg 9.1: backport of FFmpeg PR 27032 (https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27032), a fix for FFmpeg issue 27029. FFmpeg master fixes it with PR 27030, merged 2026-12-26 as 964f8daaca.
+Delete this patch when the earshot image moves to an FFmpeg release that carries PR 27030.
 
 RFC 6381 3.3: in ISO BMFF the codecs value starts with the sample entry, case sensitive, so Opus in fMP4 is "Opus".
 The tests/ref and libavformat/tests files of the upstream commit are left out: 9.1 has no codecstring test.
