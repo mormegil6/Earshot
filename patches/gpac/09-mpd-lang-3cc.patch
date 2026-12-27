@@ -1,4 +1,4 @@
-GPAC 372ac036e368 (master, 2026-12-17): not yet submitted upstream
+GPAC 372ac036e368 (master, 2026-12-17): gpac/gpac#4237, the fix for #4236
 
 DASH-IF IOP 4.3 3.2.4 requires @lang on every audio Adaptation Set. Our
 audio carries no speech, so the transcoder tags both audio tracks with the

@@ -1,4 +1,4 @@
-GPAC 372ac036e368 (master, 2026-12-17): not submitted upstream yet
+GPAC 372ac036e368 (master, 2026-12-17): gpac/gpac#4245, the patch for the request #4244
 
 The utcs option takes a URL that GPAC fetches at start to set its clock. This
 image builds GPAC without TLS, so an https:// address cannot be fetched, and

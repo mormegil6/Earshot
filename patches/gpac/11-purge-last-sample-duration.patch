@@ -1,4 +1,4 @@
-GPAC 372ac036e368 (master, 2026-12-17): not yet submitted upstream
+GPAC 372ac036e368 (master, 2026-12-17): gpac/gpac#4241, the fix for #4240
 
 Reading fragmented MP4 from a pipe, GPAC drops samples it has read from the
 front of its table and then gave the last one left the duration of the one

@@ -1,4 +1,4 @@
-GPAC 372ac036e368 (master, 2026-12-17): not yet submitted upstream
+GPAC 372ac036e368 (master, 2026-12-17): gpac/gpac#4243, the fix for #4242
 
 A Period that is leaving the time shift buffer lost its tracks one at a time.
 The tracks of a Period do not end at the same moment, so the one that ended
