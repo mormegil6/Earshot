@@ -181,7 +181,16 @@ mkdir -p /etc/earshot
 chmod 644 /etc/earshot/packager.env
 # GPAC's state file and the per-run FIFOs. Emptied at every start together
 # with the DASH folder: a new container start is a new manifest.
-mkdir -p /var/lib/earshot && (find /var/lib/earshot -mindepth 1 -delete 2>/dev/null || true) && chown nginx /var/lib/earshot
+# The folder is nginx's from the second start of a container on. Root may not
+# delete in it without CAP_DAC_OVERRIDE, which a hardened container drops, so
+# root takes it back first. State left from before a restart would put the next
+# show on the old show's availabilityStartTime: players then ask for segments
+# that do not exist (measured 2026-12-27 after a reboot of the host).
+if ! { mkdir -p /var/lib/earshot && chown root /var/lib/earshot &&
+       find /var/lib/earshot -mindepth 1 -delete && chown nginx /var/lib/earshot; }; then
+    echo "[earshot] cannot empty /var/lib/earshot, the packager's state of the last start" >&2
+    exit 1
+fi
 unset seg_type seg_dur win_size tsb prev word
 unset -f shq
 
