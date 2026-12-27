@@ -11,11 +11,13 @@ ran past the end of the stale window and dash.js then moved it 30 s back
 of each track until the whole Period is out of the buffer, and then goes at
 once.
 
-Delete this file when GPAC merges the change and GPAC_COMMIT moves past it.
+The branch's unit test is left out: it builds only with `make unit_tests`,
+never into the gpac binary. Delete this file when GPAC merges the change and
+GPAC_COMMIT moves past it.
 
 Commits on the branch fix/empty-timeline-past-period (written on plain master;
 this file is the same change on top of patch 07, which touches the same lines):
-  b938e22c3 dasher: keep the last segment of each representation until a past period leaves the timeshift buffer
+  6c7e7ed2a dasher: keep the last segment of each representation until a past period leaves the timeshift buffer
 diff --git a/src/filters/dasher.c b/src/filters/dasher.c
 index 5b16ede13..43989a241 100644
 --- a/src/filters/dasher.c

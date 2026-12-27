@@ -9,14 +9,19 @@ sender had lost (measured 2026-12-24: a 267 s show with two such gaps ended
 4 s early in the picture). The demo clip has a gap of a few milliseconds at
 each wrap: 30 wraps with RTMP's timestamps put the picture 0.45 s ahead.
 
-The branch's unit test is left out: it builds only with `make unit_tests`,
+The last sample of a fragment can also have a duration of 0 until the next
+fragment comes. The purge keeps that 0 as well, and the assert on a null
+duration lets the last sample through: without that, a build with asserts on
+(--enable-debug) stopped there. The image is built without asserts.
+
+The branch's unit tests are left out: they build only with `make unit_tests`,
 never into the gpac binary. Delete this file when GPAC merges the change and
 GPAC_COMMIT moves past it.
 
 Commits on the branch fix/purge-last-sample-duration:
-  5a45a479e isomedia: keep the last sample's duration when purging samples
+  485044191 isomedia: keep the last sample's duration when purging samples
 diff --git a/src/isomedia/stbl_write.c b/src/isomedia/stbl_write.c
-index d50ebf409..e4b1685c8 100644
+index d50ebf409..32e76b340 100644
 --- a/src/isomedia/stbl_write.c
 +++ b/src/isomedia/stbl_write.c
 @@ -1211,11 +1211,14 @@ GF_Err stbl_RemoveDTS(GF_SampleTableBox *stbl, u32 sampleNumber, u32 nb_samples,
@@ -36,14 +41,15 @@ index d50ebf409..e4b1685c8 100644
  				stts->entries[j].sampleCount += 1;
  				sampNum ++;
  			} else {
-@@ -1227,8 +1230,8 @@ GF_Err stbl_RemoveDTS(GF_SampleTableBox *stbl, u32 sampleNumber, u32 nb_samples,
+@@ -1227,8 +1230,9 @@ GF_Err stbl_RemoveDTS(GF_SampleTableBox *stbl, u32 sampleNumber, u32 nb_samples,
  				}
  				j++;
  				stts->entries[j].sampleCount = 1;
 -				stts->entries[j].sampleDelta = (u32) (DTSs[i+1] - DTSs[i]);
 -				gf_assert(stts->entries[j].sampleDelta || !DTSs[i+1]);
 +				stts->entries[j].sampleDelta = (u32) (next_dts - DTSs[i]);
-+				gf_assert(stts->entries[j].sampleDelta || !next_dts);
++				//only the last sample may have a null duration (unknown until the next fragment is merged)
++				gf_assert(stts->entries[j].sampleDelta || !next_dts || (i+1 == tot_samples));
  				sampNum ++;
  			}
  		}
