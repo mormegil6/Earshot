@@ -249,8 +249,10 @@ dash_start_packager() {
         # directory, which the RTMP transcoder's empty environment does not
         # name. The sh -c records GPAC's own pid for the next run's check.
         # Neither side of the pipe keeps fd 9, or GPAC would hold the lock.
+        # timeout: GPAC would end the run after 10 s without data. A silent
+        # sender is dealt with before GPAC, so a day here, in ms.
         { cat "$_head"; exec cat <&3; } 9>&- | sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$DASH_STATE_DIR/gpac.pid" \
-            gpac -p=0 -i "-:ext=mp4:alltk:$DASH_REPS:#Period=$_run${_ps:+:#PStart=$_ps}" \
+            gpac -p=0 -i "-:ext=mp4:timeout=86400000:alltk:$DASH_REPS:#Period=$_run${_ps:+:#PStart=$_ps}" \
             -o "$_dir/$_name.mpd:dmode=dynamic:$_opt:state=$DASH_STATE_DIR/state.xml:$(dash_template "$_run")" 9>&- &
         _i=0
         while [ ! -s "$DASH_STATE_DIR/gpac.pid" ] && [ "$_i" -lt 50 ]; do sleep 0.1; _i=$((_i + 1)); done
