@@ -1,0 +1,38 @@
+GPAC 372ac036e368 (master, 2026-12-17): not submitted yet
+
+When a track ended before its codec configuration was known, the fragmented
+MP4 writer tried to set it up again and again and gpac never ended (measured
+2026-12-28 with a file cut in the middle). The track is left out instead, as
+the writer already does for files without fragments, and gpac ends when no
+track is left.
+
+--- a/src/filters/mux_isom.c
++++ b/src/filters/mux_isom.c
+@@ -6566,6 +6566,15 @@ static GF_Err mp4_mux_initialize_movie(GF_MP4MuxCtx *ctx)
+ 					gf_filter_pck_discard(tkw->dgl_copy);
+ 					tkw->dgl_copy = NULL;
+ 				}
++				//PID ended before its configuration was known: no track was created in the file, ignore the PID
++				if (!tkw->track_num && !tkw->is_item) {
++					GF_LOG(GF_LOG_WARNING, GF_LOG_CONTAINER, ("[MP4Mux] PID %s configuration not known after EOS, ignoring PID\n", gf_filter_pid_get_name(tkw->ipid)));
++					gf_filter_pid_set_udta(tkw->ipid, NULL);
++					gf_list_rem(ctx->tracks, i);
++					mp4_mux_track_writer_del(tkw);
++					i--;
++					count--;
++				}
+ 				continue;
+ 			}
+ 			return GF_OK;
+@@ -6606,6 +6615,11 @@ static GF_Err mp4_mux_initialize_movie(GF_MP4MuxCtx *ctx)
+ 			traf_inherit_base_id = tkw->track_id;
+ #endif
+ 	}
++	//no PID left to write
++	if (!count) {
++		if (ctx->opid) gf_filter_pid_set_eos(ctx->opid);
++		return GF_EOS;
++	}
+ 	//box patches freeze the moov order so set the order before applying the patches!
+ 	ctx->file->moov->mvex_after_traks = ctx->mvex;
+ 
