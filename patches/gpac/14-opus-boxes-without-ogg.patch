@@ -1,0 +1,21 @@
+GPAC 372ac036e368 (master, 2026-12-17): not submitted yet
+
+The two boxes that describe Opus in MP4 were compiled in only together with
+GPAC's Ogg support, although they have nothing to do with the Ogg container.
+A build without Ogg then dropped every Opus track, and gpac crashed at the end
+of the input (measured 2026-12-28). This build leaves Ogg out, so the boxes
+are taken out of that condition.
+
+--- a/src/isomedia/box_funcs.c
++++ b/src/isomedia/box_funcs.c
+@@ -1485,10 +1485,8 @@
+ 	BOX_DEFINE_S(GF_ISOM_BOX_TYPE_AV3C, av3c, "avs3 encv resv ipco", "avs"),
+ 
+ 	//Opus in ISOBMFF boxes
+-#ifndef GPAC_DISABLE_OGG
+ 	BOX_DEFINE_S_CHILD(GF_ISOM_BOX_TYPE_OPUS, audio_sample_entry, "stsd", "Opus"),
+ 	BOX_DEFINE_S(GF_ISOM_BOX_TYPE_DOPS, dOps, "Opus wave enca", "Opus"),
+-#endif
+ 
+ 	// IAMF boxes
+ 	BOX_DEFINE_S_CHILD(GF_ISOM_BOX_TYPE_IAMF, audio_sample_entry, "stsd", "iamf"),

@@ -215,10 +215,14 @@ RUN cd /tmp/nginx-${NGINX_VERSION} && \
 # says it has not been submitted yet, and is deleted when GPAC merges it and
 # GPAC_COMMIT moves past it.
 #
-# One static gpac binary with zlib and nothing else: the dasher, the MP4 reader
-# and writer and the file and pipe I/O are all the packager uses, and a library
-# configure happened to find would only add a dependency the release stage
-# does not install.
+# One static gpac binary with zlib and only the parts the packager uses: the
+# dasher, the MP4 reader and writer, and the file and pipe I/O. GPAC can also
+# read AVI, Ogg, WAV, subtitles and much else that never reaches it here, and a
+# fault in code that is not in the binary needs no fix (the ten vulnerabilities
+# published for GPAC in January 2026 are all in parts left out). crypto is in
+# because without it the dasher refuses every stream, encrypted or not.
+# configure ignores a feature name it does not know and only prints a note, so
+# the build looks for that note.
 FROM alpine:3.25 AS gpac
 ARG GPAC_COMMIT=372ac036e368ccea7ec6618f0e56475e40726f6e
 ARG GPAC_SHA256=d34cdbce2944938714998988abb4ee0f1f6a55763a99f28172000f65e11735d1
@@ -230,7 +234,13 @@ RUN cd /tmp && \
     mkdir gpac && tar -xzf gpac.tar.gz --strip-components=1 -C gpac && rm gpac.tar.gz && \
     for p in /tmp/gpac-patches/*.patch; do [ -e "$p" ] || continue; patch -d gpac -p1 -F0 < "$p" || exit 1; done && \
     cd gpac && \
-    ./configure --prefix=/opt/gpac --static-bin --use-zlib=system && \
+    ./configure --prefix=/opt/gpac --static-bin --use-zlib=system \
+      --disable-all --disable-dvb4linux \
+      --enable-log --enable-threads --enable-doc --enable-crypto --enable-parsers \
+      --enable-isoff --enable-isoff-write --enable-isoff-frag \
+      --enable-fin --enable-pin --enable-fout \
+      --enable-mp4dmx --enable-mp4mx --enable-dasher > configure.log && \
+    cat configure.log && ! grep -i unknown configure.log && \
     make -j4 && install -D -m 755 bin/gcc/gpac /opt/gpac/bin/gpac && \
     /opt/gpac/bin/gpac -p=0 -h dasher >/dev/null
 
