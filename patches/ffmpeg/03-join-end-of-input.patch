@@ -1,0 +1,150 @@
+FFmpeg 9.1: not submitted yet.
+Delete this patch when the earshot image moves to an FFmpeg release that carries it.
+
+The join filter puts the four audio tracks of a 3rd-order SRT push together. When they end unevenly, as they can after
+lost packets, ffmpeg spins without end until the watchdog in entrypoint.sh kills it a few seconds later. Found 2026-12-28
+with damaged streams (1 of 2000 did it).
+
+From 1af36e0a6b780fc255c868bdf3c9309d4a36aa39 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bart=C5=82omiej=20Mr=C3=B3z?= <mormegil6@gmail.com>
+Date: Mon, 28 Dec 2026 22:24:23 +0100
+Subject: [PATCH] avfilter/af_join: end the output only when an input has no
+ samples left
+
+join kept one end flag for all inputs. Once any input had ended, it no
+longer requested samples from the others and waited for an input with
+an empty queue to end the output. An input with fewer samples queued
+than the block needs, which has not ended itself, then never gets the
+missing ones and never ends either: ffmpeg spins and ignores SIGTERM.
+
+  ffmpeg -filter_complex "sine=d=2:samples_per_frame=1024[a];
+    sine=d=1:samples_per_frame=1024[b];
+    sine=d=2:samples_per_frame=300[c];
+    [a][b][c]join=inputs=3:channel_layout=3.0" -f null -
+
+If the queue of that input is empty the output ended at once, without
+the last samples of the input that has ended.
+
+Request samples from every input that has not ended, and end the
+output with the first input that has no samples left.
+---
+ libavfilter/af_join.c          | 69 +++++++++++-----------------------
+ tests/fate/filter-audio.mak    |  4 ++
+ tests/ref/fate/filter-join-eof | 10 +++++
+ 3 files changed, 36 insertions(+), 47 deletions(-)
+ create mode 100644 tests/ref/fate/filter-join-eof
+
+diff --git a/libavfilter/af_join.c b/libavfilter/af_join.c
+index 0ca6447662..fca397ad90 100644
+--- a/libavfilter/af_join.c
++++ b/libavfilter/af_join.c
+@@ -51,7 +51,6 @@ typedef struct JoinContext {
+     AVChannelLayout ch_layout;
+ 
+     int64_t  eof_pts;
+-    int eof;
+ 
+     ChannelMap *channels;
+ 
+@@ -426,16 +425,8 @@ static int try_push_frame(AVFilterContext *ctx)
+     int nb_buffers = 0;
+     int i, j, ret;
+ 
+-    for (i = 0; i < ctx->nb_inputs; i++) {
+-        if (!s->input_frames[i]) {
+-            nb_samples = 0;
+-            break;
+-        } else {
+-            nb_samples = FFMIN(nb_samples, s->input_frames[i]->nb_samples);
+-        }
+-    }
+-    if (!nb_samples)
+-        goto eof;
++    for (i = 0; i < ctx->nb_inputs; i++)
++        nb_samples = FFMIN(nb_samples, s->input_frames[i]->nb_samples);
+ 
+     /* setup the output frame */
+     frame = av_frame_alloc();
+@@ -529,59 +520,43 @@ static int try_push_frame(AVFilterContext *ctx)
+ fail:
+     av_frame_free(&frame);
+     return ret;
+-eof:
+-    for (i = 0; i < ctx->nb_inputs; i++) {
+-        if (s->eof &&
+-            ff_inlink_queued_samples(ctx->inputs[i]) <= 0 &&
+-            !s->input_frames[i]) {
+-            ff_outlink_set_status(outlink, AVERROR_EOF, s->eof_pts);
+-            break;
+-        }
+-    }
+-
+-    return 0;
+ }
+ 
+ static int activate(AVFilterContext *ctx)
+ {
+     JoinContext *s = ctx->priv;
+     int i, ret, status;
+-    int nb_samples = 0;
+     int64_t pts;
+ 
+     FF_FILTER_FORWARD_STATUS_BACK_ALL(ctx->outputs[0], ctx);
+ 
+-    if (!s->input_frames[0]) {
+-        ret = ff_inlink_consume_frame(ctx->inputs[0], &s->input_frames[0]);
+-        if (ret < 0) {
+-            return ret;
+-        } else if (ret == 0 && ff_inlink_acknowledge_status(ctx->inputs[0], &status, &pts)) {
+-            s->eof |= status == AVERROR_EOF;
+-        }
+-
+-        if (!s->eof && !s->input_frames[0] && ff_outlink_frame_wanted(ctx->outputs[0])) {
+-            ff_inlink_request_frame(ctx->inputs[0]);
+-            return 0;
+-        }
+-    }
+-
+-    if (s->input_frames[0])
+-        nb_samples = s->input_frames[0]->nb_samples;
++    for (i = 0; i < ctx->nb_inputs; i++) {
++        AVFilterLink *inlink = ctx->inputs[i];
+ 
+-    for (i = 1; i < ctx->nb_inputs && nb_samples > 0; i++) {
+         if (s->input_frames[i])
+             continue;
+-        ret = ff_inlink_consume_samples(ctx->inputs[i], nb_samples, nb_samples, &s->input_frames[i]);
+-        if (ret < 0) {
++
++        /* the first input sets the number of samples to take from the others */
++        if (!i)
++            ret = ff_inlink_consume_frame(inlink, &s->input_frames[i]);
++        else
++            ret = ff_inlink_consume_samples(inlink, s->input_frames[0]->nb_samples,
++                                            s->input_frames[0]->nb_samples,
++                                            &s->input_frames[i]);
++        if (ret < 0)
+             return ret;
+-        } else if (ff_inlink_acknowledge_status(ctx->inputs[i], &status, &pts)) {
+-            s->eof |= status == AVERROR_EOF;
+-        }
++        if (ret > 0)
++            continue;
+ 
+-        if (!s->eof && !s->input_frames[i]) {
+-            ff_inlink_request_frame(ctx->inputs[i]);
++        /* the output ends with the first input that has no samples left */
++        if (ff_inlink_acknowledge_status(inlink, &status, &pts)) {
++            ff_outlink_set_status(ctx->outputs[0], status, s->eof_pts);
+             return 0;
+         }
++
++        if (ff_outlink_frame_wanted(ctx->outputs[0]))
++            ff_inlink_request_frame(inlink);
++        return 0;
+     }
+ 
+     return try_push_frame(ctx);
+-- 
+2.98.0
+
