@@ -288,7 +288,12 @@ class DashPlayer extends React.Component {
               Audio Preview
             </Typography>
             <Divider />
-            <GainSliderBox numChannels={numChannels} streamUrl={streamUrl} />
+            {/* the key: another channel count needs a new set of gain nodes */}
+            <GainSliderBox
+              key={numChannels}
+              numChannels={numChannels}
+              streamUrl={streamUrl}
+            />
           </div>
           <div className="StreamInfoBox">
             <DashStreamInfo
