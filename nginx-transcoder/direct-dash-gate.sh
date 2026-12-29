@@ -60,7 +60,7 @@
 # died about 2 s after a Space switch with nothing else on the element.
 # Measured facts, the -shortest termination proof and the option-ordering
 # rule live in the comment block above that exec line in nginx-no-ssl.conf;
-# the codec (AAC in fMP4, Opus on the WebM opt-in) is KEEPALIVE_CODEC from
+# the codec (AAC in fMP4, Opus in WebM) is KEEPALIVE_CODEC from
 # the entrypoint, the same process that exports JOIN_MAP.
 #
 # ON MATCH: exec straight into the SAME ffmpeg this port always ran. Nothing

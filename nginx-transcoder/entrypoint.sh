@@ -62,8 +62,8 @@ esac
 export KEEPALIVE_CODEC
 
 # Who writes the live manifest (dash-package.sh says what each choice means).
-# GPAC writes fragmented MP4 only, so it needs the fMP4 path, the committed
-# default; the VP9 opt-in's WebM stays with ffmpeg's DASH muxer. GPAC takes the
+# GPAC writes fragmented MP4 only, so it needs -dash_segment_type mp4, as in
+# the committed default; WebM output needs ffmpeg's DASH muxer. GPAC takes the
 # segment duration and the time-shift buffer from the same DASH options the
 # ffmpeg muxer reads, with ffmpeg's defaults when they are absent (5 s
 # segments, every segment kept), so one FFMPEG_FLAGS means the same output
