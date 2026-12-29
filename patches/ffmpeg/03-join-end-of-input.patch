@@ -1,8 +1,8 @@
-FFmpeg 9.1: not submitted yet.
+FFmpeg 9.1: backport of FFmpeg PR 27406 (https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27406), a fix for FFmpeg issue 27405, open upstream.
 Delete this patch when the earshot image moves to an FFmpeg release that carries it.
 
 The join filter puts the four audio tracks of a 3rd-order SRT push together. When they end unevenly, as they can after
-lost packets, ffmpeg spins without end until the watchdog in entrypoint.sh kills it a few seconds later. Found 2026-12-28
+lost packets, ffmpeg does not stop until the watchdog in entrypoint.sh kills it a few seconds later. Found 2026-12-28
 with damaged streams (1 of 2000 did it).
 
 From 1af36e0a6b780fc255c868bdf3c9309d4a36aa39 Mon Sep 17 00:00:00 2001
