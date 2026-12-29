@@ -1,0 +1,449 @@
+FFmpeg 9.1: backport of FFmpeg PR 27123 (https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27123), a fix for FFmpeg issue 27020, open upstream.
+Delete this patch when the earshot image moves to an FFmpeg release that carries it.
+
+ISO/IEC 23009-1 Table 13: startWithSAP="1" promises that every segment starts with a picture that nothing shown earlier depends on, which open-GOP HEVC breaks.
+While the stream runs the manifest declares the most the codec allows (H.264 2, HEVC 3) and keeps it, as 5.4.1 asks; the manifest written at the end
+declares what was measured. The pull request's two commits in one, without its tests.
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bart=C5=82omiej=20Mr=C3=B3z?= <mormegil6@gmail.com>
+Date: Tue, 22 Dec 2026 02:35:16 +0100
+Subject: [PATCH] avformat/dashenc: measure the SAP type of H.264 and HEVC
+ segments
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+startWithSAP="1" is wrong for open-GOP video: by default libx265 starts
+every segment after the first with a CRA picture followed by RASL
+pictures, a stream access point (SAP) of type 3 (ISO/IEC 23009-1:2019,
+Table 13, and DASH-IF IOP 4.3, Table 20).
+
+Measure the SAP type at the start of every H.264 and HEVC segment from
+its packets. A dynamic MPD cannot know the segments still to come, and an
+update has to describe a Representation with functionally equivalent
+attributes (23009-1, 5.4.1), so the dynamic MPDs declare the largest type
+the codec gives, 2 for H.264 and 3 for HEVC, and keep that value. The
+static MPD written at the end declares the largest type measured. The
+attribute is omitted if a segment starts with a picture whose type is
+unknown, and a warning is printed if that happens after a value was
+declared. Other codecs keep 1.
+
+The start_with_sap field of adaptation_sets declares the value instead,
+and 0 omits the attribute. The field and its syntax follow Michael
+Niedermayer's proposal in #27104.
+
+Fixes #27020.
+
+Signed-off-by: Bartłomiej Mróz <mormegil6@gmail.com>
+---
+ doc/muxers.texi       |  30 +++++
+ libavformat/dashenc.c | 266 +++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 293 insertions(+), 3 deletions(-)
+
+diff --git a/doc/muxers.texi b/doc/muxers.texi
+index a2489760fc..baf879799e 100644
+--- a/doc/muxers.texi
++++ b/doc/muxers.texi
+@@ -1170,6 +1170,36 @@ Override the global fragment type specified with the
+ Override the global segment duration specified with the
+ @option{seg_duration} option.
+ 
++@item start_with_sap
++Set the @code{startWithSAP} attribute of the adaptation set to a value
++from 1 to 6, or omit the attribute with 0. A value of @var{n} declares
++that every media segment of every representation in the set starts
++with a stream access point (SAP) of type @var{n} or lower (ISO/IEC
++23009-1). The muxer writes the declared value in every manifest; it
++does not change the encoded streams.
++
++By default the muxer sets the attribute itself. For H.264 and HEVC it
++reads the first pictures of every segment: an H.264 segment that starts
++with an IDR picture has type 1, or 2 if a later picture is presented
++before it; an HEVC segment that starts with an IDR_N_LP or BLA_N_LP
++picture has type 1, and one that starts with an IDR_W_RADL, BLA_W_RADL,
++BLA_W_LP or CRA picture has type 1, 2 if RADL pictures follow it, or 3
++if RASL pictures follow it. Manifests written while segments are still
++being added (@code{type="dynamic"}) declare the largest type the codec
++allows, 2 for H.264 and 3 for HEVC, because the next segment is not
++known yet and an update has to keep the value. The final manifest
++(@code{type="static"}) declares the largest type measured. A segment
++that starts with any other picture, such as an H.264 I picture that is
++not an IDR picture, has no known type: the final manifest then omits
++the attribute, the dynamic manifests omit it if such a segment is
++written before the first of them, and otherwise a warning says that
++their value may not hold. Other codecs get 1.
++
++When a value is set, a warning is printed if a measured H.264 or HEVC
++segment starts with a SAP of a higher type. Setting 1 for an encoder
++known to use closed GOPs keeps the dynamic manifests from declaring 2
++or 3.
++
+ @item trick_id
+ Mark an adaptation set as containing streams meant to be used for
+ Trick Mode for the referenced adaptation set.
+diff --git a/libavformat/dashenc.c b/libavformat/dashenc.c
+index d7ec7a6646..9dcec683dd 100644
+--- a/libavformat/dashenc.c
++++ b/libavformat/dashenc.c
+@@ -42,6 +42,8 @@
+ #include "libavutil/time_internal.h"
+ 
+ #include "libavcodec/avcodec.h"
++#include "libavcodec/h264.h"
++#include "libavcodec/hevc/hevc.h"
+ 
+ #include "avformat.h"
+ #include "avio_internal.h"
+@@ -51,6 +53,7 @@
+ #endif
+ #include "internal.h"
+ #include "mux.h"
++#include "nal.h"
+ #include "os_support.h"
+ #include "url.h"
+ #include "dash.h"
+@@ -100,6 +103,9 @@ typedef struct AdaptationSet {
+     int nb_streams;
+     AVRational par;
+     int trick_idx;
++    int start_with_sap;     // declared startWithSAP: -1 automatic, 0 omitted, 1..6
++    int live_sap;           // automatic startWithSAP of dynamic MPDs, -1 before the first one
++    int sap_warned;         // a warning about startWithSAP was printed for the set
+ } AdaptationSet;
+ 
+ typedef struct OutputStream {
+@@ -144,6 +150,11 @@ typedef struct OutputStream {
+     int64_t gop_size;
+     AVRational sar;
+     int coding_dependency;
++    int sap_type;           // SAP type of the current segment: 1..3, 0 unknown, -1 not measured
++    int sap_scan;           // the pictures after the segment's first one are being checked
++    int64_t sap_pts;        // presentation time of the H.264 IDR picture starting the segment
++    int sap_max;            // largest SAP type of the finished segments, 0 if none
++    int sap_unknown;        // a finished segment started with a SAP of unknown type
+ } OutputStream;
+ 
+ typedef struct DASHContext {
+@@ -640,20 +651,91 @@ static void format_date(char *buf, int size, int64_t time_us)
+     }
+ }
+ 
++/**
++ * Largest SAP type a segment of the stream can start with, known before any
++ * segment is written.
++ */
++static int sap_type_bound(const AVStream *st)
++{
++    switch (st->codecpar->codec_id) {
++    case AV_CODEC_ID_H264:
++        /* An IDR picture starts a SAP of type 1 or 2 (DASH-IF IOP 4.3, 6.2.2).
++         * A segment that starts with another picture has an unknown type,
++         * detected when it is written. */
++        return 2;
++    case AV_CODEC_ID_HEVC:
++        /* An IRAP picture starts a SAP of type 1, 2 or 3 (DASH-IF IOP 4.3,
++         * Table 20). */
++        return 3;
++    }
++    /* Other codecs are not measured and keep the value the muxer has always
++     * written. */
++    return 1;
++}
++
++/**
++ * Value of the startWithSAP attribute of an AdaptationSet, 0 to omit it.
++ */
++static int adaptation_set_sap(AVFormatContext *s, int as_index, int final)
++{
++    DASHContext *c = s->priv_data;
++    AdaptationSet *as = &c->as[as_index];
++    int i, sap = 1;
++
++    if (as->start_with_sap >= 0)
++        return as->start_with_sap;
++    /* An update of a dynamic MPD has to describe a Representation with
++     * functionally equivalent attributes (ISO/IEC 23009-1, 5.4.1), so the
++     * first one declares the bound of the codec and the following ones
++     * repeat it. Only the static MPD, written when every segment is known,
++     * declares the largest measured type. */
++    if (!final && as->live_sap >= 0)
++        return as->live_sap;
++    for (i = 0; i < s->nb_streams; i++) {
++        OutputStream *os = &c->streams[i];
++        int bound = sap_type_bound(s->streams[i]);
++
++        if (os->as_idx - 1 != as_index)
++            continue;
++        /* A segment of unknown type, finished or being written, leaves no
++         * value that can be declared. */
++        if (os->sap_unknown || !os->sap_type) {
++            sap = 0;
++            break;
++        }
++        if (final && os->sap_max)
++            bound = os->sap_max;
++        sap = FFMAX(sap, bound);
++    }
++    if (!final) {
++        as->live_sap = sap;
++        if (sap)
++            av_log(s, AV_LOG_VERBOSE, "AdaptationSet %d: startWithSAP=\"%d\" in every dynamic manifest\n",
++                   as->id, sap);
++        else
++            av_log(s, AV_LOG_VERBOSE, "AdaptationSet %d: startWithSAP omitted in every dynamic manifest\n",
++                   as->id);
++    }
++    return sap;
++}
++
+ static int write_adaptation_set(AVFormatContext *s, AVIOContext *out, int as_index,
+                                 int final)
+ {
+     DASHContext *c = s->priv_data;
+     AdaptationSet *as = &c->as[as_index];
+     AVDictionaryEntry *lang, *role;
+-    int i;
++    int i, sap = adaptation_set_sap(s, as_index, final);
+ 
++    avio_printf(out, "\t\t<AdaptationSet id=\"%d\" contentType=\"%s\"",
++                as->id, as->media_type == AVMEDIA_TYPE_VIDEO ? "video" : "audio");
++    if (sap)
++        avio_printf(out, " startWithSAP=\"%d\"", sap);
+     /* No bitstreamSwitching: "true" promises that the Initialization Segment
+      * of any Representation followed by Media Segments of any other one is a
+      * conforming stream (ISO/IEC 23009-1, Table 5), which equal codec
+      * parameters do not establish, and the attribute is optional. */
+-    avio_printf(out, "\t\t<AdaptationSet id=\"%d\" contentType=\"%s\" startWithSAP=\"1\" segmentAlignment=\"true\"",
+-                as->id, as->media_type == AVMEDIA_TYPE_VIDEO ? "video" : "audio");
++    avio_printf(out, " segmentAlignment=\"true\"");
+     if (as->media_type == AVMEDIA_TYPE_VIDEO && as->max_frame_rate.num && !as->ambiguous_frame_rate && av_cmp_q(as->min_frame_rate, as->max_frame_rate) < 0)
+         avio_printf(out, " maxFrameRate=\"%d/%d\"", as->max_frame_rate.num, as->max_frame_rate.den);
+     else if (as->media_type == AVMEDIA_TYPE_VIDEO && as->max_frame_rate.num && !as->ambiguous_frame_rate && !av_cmp_q(as->min_frame_rate, as->max_frame_rate))
+@@ -765,6 +847,8 @@ static int add_adaptation_set(AVFormatContext *s, AdaptationSet **as, enum AVMed
+     (*as)->media_type = type;
+     (*as)->frag_type = -1;
+     (*as)->trick_idx = -1;
++    (*as)->start_with_sap = -1;
++    (*as)->live_sap = -1;
+ 
+     return 0;
+ }
+@@ -817,6 +901,8 @@ static int parse_adaptation_sets(AVFormatContext *s)
+     // option id=0,descriptor=descriptor_str,streams=0,1,2 and so on
+     // option id=0,seg_duration=2.5,frag_duration=0.5,streams=0,1,2
+     //        id=1,trick_id=0,seg_duration=10,frag_type=none,streams=3 and so on
++    // option id=0,start_with_sap=3,streams=v sets the startWithSAP attribute
++    //        (0 omits it)
+     // descriptor is useful to the scheme defined by ISO/IEC 23009-1:2014/Amd.2:2015
+     // descriptor_str should be a self-closing xml tag.
+     // seg_duration and frag_duration have the same syntax as the global options of
+@@ -893,6 +979,21 @@ static int parse_adaptation_sets(AVFormatContext *s)
+                 return ret;
+             }
+             state = parse_default;
++        } else if (state != new_set && av_strstart(p, "start_with_sap=", &p)) {
++            char *end_str = NULL;
++            long sap = av_isdigit(*p) ? strtol(p, &end_str, 10) : -1;
++
++            n = strcspn(p, ",");
++            if (sap < 0 || sap > 6 || end_str != p + n) {
++                av_log(s, AV_LOG_ERROR, "\"%.*s\" is not a valid value for start_with_sap, "
++                       "expected 0 to 6\n", n, p);
++                return AVERROR(EINVAL);
++            }
++            as->start_with_sap = sap;
++            p += n;
++            if (*p)
++                p++;
++            state = parse_default;
+         } else if (state != new_set && av_strstart(p, "descriptor=", &p)) {
+             n = strcspn(p, ">") + 1; //followed by one comma, so plus 1
+             if (n < strlen(p)) {
+@@ -1589,6 +1690,7 @@ static int dash_init(AVFormatContext *s)
+         os->max_pts = AV_NOPTS_VALUE;
+         os->last_dts = AV_NOPTS_VALUE;
+         os->segment_index = 1;
++        os->sap_type = -1;
+ 
+         if (s->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
+             c->nr_of_streams_to_flush++;
+@@ -1787,6 +1889,161 @@ static inline void dashenc_delete_media_segments(AVFormatContext *s, OutputStrea
+     memmove(os->segments, os->segments + remove_count, os->nb_segments * sizeof(*os->segments));
+ }
+ 
++/**
++ * Type of the first VCL NAL unit of an H.264 or HEVC packet in the base
++ * layer, or -1 if there is none.
++ */
++static int first_vcl_nal_type(const AVCodecParameters *par,
++                              const uint8_t *buf, int size)
++{
++    const uint8_t *p = buf, *end;
++    int hevc = par->codec_id == AV_CODEC_ID_HEVC, length_size = 0;
++
++    if (size <= 0)
++        return -1;
++    end = buf + size;
++    /* avcC and hvcC extradata mean length-prefixed NAL units, as in movenc. */
++    if (par->extradata_size >= (hevc ? 23 : 7) && par->extradata[0] == 1)
++        length_size = (par->extradata[hevc ? 21 : 4] & 3) + 1;
++    else
++        p = ff_nal_find_startcode(p, end);
++
++    while (p < end) {
++        const uint8_t *nal, *next;
++        int type;
++
++        if (length_size) {
++            next = ff_nal_mp4_find_startcode(p, end, length_size);
++            if (!next)
++                return -1;
++            nal = p + length_size;
++        } else {
++            while (p < end && !*p++)
++                ;
++            if (p >= end)
++                return -1;
++            nal  = p;
++            next = ff_nal_find_startcode(nal, end);
++        }
++        if (next - nal > hevc) {
++            if (hevc) {
++                type = (nal[0] >> 1) & 0x3f;
++                if (type < 32 && !(nal[0] & 1) && !(nal[1] >> 3))
++                    return type;
++            } else {
++                type = nal[0] & 0x1f;
++                if (type >= H264_NAL_SLICE && type <= H264_NAL_IDR_SLICE)
++                    return type;
++            }
++        }
++        p = next;
++    }
++    return -1;
++}
++
++/**
++ * Measure the type of the SAP (ISO/IEC 14496-12, Annex I) that starts each
++ * H.264 or HEVC segment, from the packets of the segment in decoding order.
++ */
++static void sap_measure(AVFormatContext *s, OutputStream *os, const AVPacket *pkt)
++{
++    /* The parameters of the segment muxer, which carry the extradata that
++     * arrived as packet side data (update_stream_extradata()). */
++    const AVCodecParameters *par = os->ctx->streams[0]->codecpar;
++    int hevc = par->codec_id == AV_CODEC_ID_HEVC, type;
++
++    if (par->codec_id != AV_CODEC_ID_H264 && !hevc)
++        return;
++
++    if (!os->packets_written) {
++        type = first_vcl_nal_type(par, pkt->data, pkt->size);
++        os->sap_type = 0;
++        os->sap_scan = 0;
++        if (!hevc && type == H264_NAL_IDR_SLICE) {
++            /* An IDR picture starts a SAP of type 1 or 2 (DASH-IF IOP 4.3,
++             * 6.2.2): 2 if a later picture is presented before it
++             * (ISO/IEC 14496-12, I.3). */
++            os->sap_type = pkt->pts != AV_NOPTS_VALUE ? 1 : 2;
++            os->sap_scan = pkt->pts != AV_NOPTS_VALUE;
++            os->sap_pts  = pkt->pts;
++        } else if (hevc && (type == HEVC_NAL_IDR_N_LP || type == HEVC_NAL_BLA_N_LP)) {
++            os->sap_type = 1;
++        } else if (hevc && type >= HEVC_NAL_BLA_W_LP && type <= HEVC_NAL_CRA_NUT) {
++            /* Type 2 if RADL pictures are associated with the IRAP picture,
++             * 3 if RASL pictures are (DASH-IF IOP 4.3, Table 20). They are
++             * looked for in the packets after it, before the first
++             * trailing picture or the next IRAP picture. */
++            os->sap_type = 1;
++            os->sap_scan = 1;
++        }
++        return;
++    }
++    if (!os->sap_scan)
++        return;
++
++    if (!hevc) {
++        /* A picture decoded at or after the presentation time of the IDR
++         * picture cannot be presented before it, nor can any later one. */
++        if (pkt->dts != AV_NOPTS_VALUE && pkt->dts >= os->sap_pts) {
++            os->sap_scan = 0;
++        } else if (pkt->pts == AV_NOPTS_VALUE || pkt->pts < os->sap_pts) {
++            os->sap_type = 2;
++            os->sap_scan = 0;
++        }
++        return;
++    }
++    type = first_vcl_nal_type(par, pkt->data, pkt->size);
++    if (type == HEVC_NAL_RASL_N || type == HEVC_NAL_RASL_R) {
++        os->sap_type = 3;
++        os->sap_scan = 0;
++    } else if (type == HEVC_NAL_RADL_N || type == HEVC_NAL_RADL_R) {
++        os->sap_type = FFMAX(os->sap_type, 2);
++    } else if ((type >= HEVC_NAL_TRAIL_N && type <= HEVC_NAL_STSA_R) ||
++               (type >= HEVC_NAL_BLA_W_LP && type <= HEVC_NAL_RSV_IRAP_VCL23)) {
++        /* Leading pictures precede all trailing pictures of the same IRAP. */
++        os->sap_scan = 0;
++    }
++}
++
++/**
++ * Record the SAP type of a finished segment and check it against the
++ * startWithSAP value already written.
++ */
++static void sap_segment_end(AVFormatContext *s, OutputStream *os, int stream)
++{
++    DASHContext *c = s->priv_data;
++    AdaptationSet *as = &c->as[os->as_idx - 1];
++    int declared = as->start_with_sap < 0 ? as->live_sap : as->start_with_sap;
++
++    if (os->sap_type < 0)
++        return;
++    if (os->sap_type)
++        av_log(s, AV_LOG_VERBOSE, "Representation %d media segment %d starts with a SAP of type %d\n",
++               stream, os->segment_index, os->sap_type);
++    else
++        av_log(s, AV_LOG_VERBOSE, "Representation %d media segment %d starts with a SAP of unknown type\n",
++               stream, os->segment_index);
++
++    if (declared > 0 && !as->sap_warned) {
++        if (os->sap_type > declared) {
++            av_log(s, AV_LOG_WARNING, "Representation %d media segment %d starts with a SAP of type %d, "
++                   "above the declared startWithSAP=\"%d\"\n", stream, os->segment_index, os->sap_type, declared);
++            as->sap_warned = 1;
++        } else if (!os->sap_type && as->start_with_sap < 0) {
++            av_log(s, AV_LOG_WARNING, "Representation %d media segment %d starts with a SAP of unknown type, "
++                   "so the startWithSAP=\"%d\" of the dynamic manifests may not hold for it; "
++                   "set start_with_sap in adaptation_sets to declare a bound\n",
++                   stream, os->segment_index, declared);
++            as->sap_warned = 1;
++        }
++    }
++
++    os->sap_max      = FFMAX(os->sap_max, os->sap_type);
++    os->sap_unknown |= !os->sap_type;
++    os->sap_type     = -1;
++    os->sap_scan     = 0;
++}
++
+ static int dash_flush(AVFormatContext *s, int final, int stream)
+ {
+     DASHContext *c = s->priv_data;
+@@ -1841,6 +2098,7 @@ static int dash_flush(AVFormatContext *s, int final, int stream)
+         ret = flush_dynbuf(c, os, &range_length);
+         if (ret < 0)
+             break;
++        sap_segment_end(s, os, i);
+         os->packets_written = 0;
+ 
+         if (c->single_file) {
+@@ -2079,6 +2337,8 @@ static int dash_write_packet(AVFormatContext *s, AVPacket *pkt)
+             return ret;
+     }
+ 
++    sap_measure(s, os, pkt);
++
+     if (!os->packets_written) {
+         // If we wrote a previous segment, adjust the start time of the segment
+         // to the end of the previous one (which is the same as the mp4 muxer

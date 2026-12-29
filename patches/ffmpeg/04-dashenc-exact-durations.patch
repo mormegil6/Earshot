@@ -1,0 +1,99 @@
+FFmpeg 9.1: backport of FFmpeg PR 27133 (https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27133), a fix for FFmpeg issue 27128, open upstream.
+Delete this patch when the earshot image moves to an FFmpeg release that carries it.
+
+ISO/IEC 23009-1 5.3.9.6.1: no S@d shall exceed MPD@maxSegmentDuration. At 29.97 fps a 2 s segment lasts 2.002 s and the MPD said PT2.0S.
+Two of the pull request's four commits, in one. Left out: the FATE test, and the one that measures the total duration from 0 when the first timestamp is
+negative. That value is taken from the first stream, here always the video, and ffmpeg's own offset keeps its timestamps at or above 0.
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bart=C5=82omiej=20Mr=C3=B3z?= <mormegil6@gmail.com>
+Date: Tue, 22 Dec 2026 14:00:12 +0100
+Subject: [PATCH] avformat/dashenc: write exact MPD durations and cover every
+ segment
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+maxSegmentDuration was the largest -seg_duration target. Segments are cut
+at the first key frame at or after the target, so they can be longer, and
+write_time() dropped everything below a tenth of a second: 29.97 fps
+video with 2.002 s segments got maxSegmentDuration PT2.0S beside
+SegmentTimeline entries of 2.002 s. ISO/IEC 23009-1 5.3.9.6.1 says no S@d
+shall exceed MPD@maxSegmentDuration.
+
+Raise maxSegmentDuration to the duration of each segment as it is
+written, rounded up to AV_TIME_BASE. The target stays the floor. Print
+every digit of the AV_TIME_BASE value in write_time(), without trailing
+zeros but at least one, so a whole number of tenths is written as before.
+
+Fixes: #27128
+
+Signed-off-by: Bartłomiej Mróz <mormegil6@gmail.com>
+---
+ libavformat/dashenc.c | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/libavformat/dashenc.c b/libavformat/dashenc.c
+index 4cec3c671c..d7ec7a6646 100644
+--- a/libavformat/dashenc.c
++++ b/libavformat/dashenc.c
+@@ -22,6 +22,7 @@
+ 
+ #include "config.h"
+ #include "config_components.h"
++#include <assert.h>
+ #include <time.h>
+ #if HAVE_UNISTD_H
+ #include <unistd.h>
+@@ -597,12 +598,15 @@ static char *xmlescape(const char *str) {
+     return out;
+ }
+ 
++static_assert(AV_TIME_BASE == 1000000, "write_time() writes six decimals");
++
+ static void write_time(AVIOContext *out, int64_t time)
+ {
+     int seconds = time / AV_TIME_BASE;
+     int fractions = time % AV_TIME_BASE;
+     int minutes = seconds / 60;
+     int hours = minutes / 60;
++    int digits = 6;
+     seconds %= 60;
+     minutes %= 60;
+     avio_printf(out, "PT");
+@@ -610,7 +614,12 @@ static void write_time(AVIOContext *out, int64_t time)
+         avio_printf(out, "%dH", hours);
+     if (hours || minutes)
+         avio_printf(out, "%dM", minutes);
+-    avio_printf(out, "%d.%dS", seconds, fractions / (AV_TIME_BASE / 10));
++    /* Every digit there is, without trailing zeros but at least one */
++    while (digits > 1 && !(fractions % 10)) {
++        fractions /= 10;
++        digits--;
++    }
++    avio_printf(out, "%d.%0*dS", seconds, digits, fractions);
+ }
+ 
+ static void format_date(char *buf, int size, int64_t time_us)
+@@ -1806,7 +1815,7 @@ static int dash_flush(AVFormatContext *s, int final, int stream)
+         OutputStream *os = &c->streams[i];
+         AVStream *st = s->streams[i];
+         int range_length, index_length = 0;
+-        int64_t duration;
++        int64_t duration, duration_up;
+ 
+         if (!os->packets_written)
+             continue;
+@@ -1848,6 +1857,12 @@ static int dash_flush(AVFormatContext *s, int final, int stream)
+ 
+         duration = av_rescale_q(os->max_pts - os->start_pts, st->time_base, AV_TIME_BASE_Q);
+         os->last_duration = FFMAX(os->last_duration, duration);
++        /* maxSegmentDuration is an upper bound, also for a segment cut
++         * later than the target */
++        duration_up = av_rescale_q_rnd(os->max_pts - os->start_pts,
++                                       st->time_base, AV_TIME_BASE_Q,
++                                       AV_ROUND_UP);
++        c->max_segment_duration = FFMAX(c->max_segment_duration, duration_up);
+ 
+         if (!os->muxer_overhead && os->max_pts > os->start_pts)
+             os->muxer_overhead = ((int64_t) (range_length - os->total_pkt_size) *

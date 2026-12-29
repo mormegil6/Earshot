@@ -1,0 +1,149 @@
+FFmpeg 9.1: based on FFmpeg PR 24884 (https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24884) by Tim Gunter, a fix for FFmpeg issue 24883, open upstream.
+Delete this patch when the earshot image moves to an FFmpeg release that carries a fix for that issue.
+
+Video with open GOPs, the default for HEVC from x265 and from Apple's encoder: the DASH muxer's MP4 fragments gave the first key frame of each segment the
+timestamp of the leading picture shown first, so two pictures had one timestamp and the key frame was shown too early.
+The pull request stops adjusting the first timestamp of every segment. With RTMP's millisecond timestamps the adjustment is needed: without it the first picture
+of an H.264 segment with B-frames came 1 ms before the time the manifest gives. So here only a key frame with leading pictures is left alone. Closed GOPs at a
+constant frame rate are written byte for byte as without this patch; at a variable frame rate with B-frames a picture that used to lose its timestamp at a segment
+boundary now keeps it. The changes for tfrf and the global sidx are left out, since the image writes neither.
+The key frame is recognised by a leading picture in the same fragment. A setting that puts every frame in a fragment of its own (-frag_type every_frame in
+FFMPEG_FLAGS) is not covered and would need the pull request.
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bart=C5=82omiej=20Mr=C3=B3z?= <mormegil6@gmail.com>
+Date: Tue, 29 Dec 2026 19:18:30 +0100
+Subject: [PATCH] avformat/movenc: keep the pts of open GOP keyframes in DASH
+ fragments
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+In DASH mode the pts of the first sample of every fragment is rewritten
+to the end_pts of the previous fragment, to keep the sidx timeline
+contiguous. This assumes that the first sample in decoding order is also
+the first one presented. With open GOP content, such as HEVC with CRA
+keyframes followed by RASL pictures, the keyframe ends up with the pts
+of a leading picture, and players drop or skip the following frames.
+
+Give the first sample its own pts back as soon as the fragment gets a
+sample that is presented before it, and compute the sidx earliest
+presentation time and duration from the lowest pts in the fragment.
+
+check_pkt() drops the pts when it corrects a dts that went backwards,
+which happens at a fragment boundary whenever the last packet of the
+previous fragment has an overstated duration, for example with timestamps
+rounded to milliseconds. The first sample then has no pts to go back to.
+Shift the pts by the same amount as the dts instead, unless the result
+does not fit.
+
+The sidx and check_pkt() changes are by Tim Gunter <tim@kaizenize.com>,
+from https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24884.
+
+Fixes #24883.
+
+Signed-off-by: Bartłomiej Mróz <mormegil6@gmail.com>
+---
+ libavformat/movenc.c | 46 +++++++++++++++++++++++++++++++++++++++-----
+ libavformat/movenc.h |  1 +
+ 2 files changed, 42 insertions(+), 5 deletions(-)
+
+diff --git a/libavformat/movenc.c b/libavformat/movenc.c
+index 759ef9472a..5863f18d2f 100644
+--- a/libavformat/movenc.c
++++ b/libavformat/movenc.c
+@@ -1345,6 +1345,16 @@ static int get_cluster_duration(MOVTrack *track, int cluster_idx)
+     return next_dts;
+ }
+ 
++static int64_t get_earliest_pts(const MOVTrack *track)
++{
++    int64_t pts = track->cluster[0].dts + track->cluster[0].cts;
++
++    for (int i = 1; i < track->entry; i++)
++        pts = FFMIN(pts, track->cluster[i].dts + track->cluster[i].cts);
++
++    return pts;
++}
++
+ static int get_samples_per_packet(MOVTrack *track)
+ {
+     int i, first_duration;
+@@ -6076,9 +6086,8 @@ static int mov_write_sidx_tag(AVIOContext *pb,
+ 
+     if (track->entry) {
+         entries = 1;
+-        presentation_time = track->cluster[0].dts + track->cluster[0].cts;
+-        duration = track->end_pts -
+-                   (track->cluster[0].dts + track->cluster[0].cts);
++        presentation_time = get_earliest_pts(track);
++        duration = track->end_pts - presentation_time;
+         starts_with_SAP = track->cluster[0].flags & MOV_SYNC_SAMPLE;
+ 
+         // pts<0 should be cut away using edts
+@@ -7072,8 +7081,16 @@ static int check_pkt(AVFormatContext *s, MOVTrack *trk, AVPacket *pkt)
+         av_log(s, AV_LOG_WARNING, "Packet duration: %"PRId64" / dts: %"PRId64" in stream %d is out of range\n",
+                duration, pkt->dts, pkt->stream_index);
+ 
++        if (pkt->dts < ref && pkt->pts != AV_NOPTS_VALUE) {
++            uint64_t shift = (uint64_t)ref + 1 - pkt->dts;
++            if (shift <= INT64_MAX && pkt->pts <= INT64_MAX - (int64_t)shift)
++                pkt->pts += shift;
++            else
++                pkt->pts = AV_NOPTS_VALUE;
++        } else {
++            pkt->pts = AV_NOPTS_VALUE;
++        }
+         pkt->dts = ref + 1;
+-        pkt->pts = AV_NOPTS_VALUE;
+     }
+ 
+     if (pkt->duration < 0 || pkt->duration > INT_MAX) {
+@@ -7447,6 +7464,22 @@ int ff_mov_write_packet(AVFormatContext *s, AVPacket *pkt)
+     trk->cluster[trk->entry].entries          = samples_in_chunk;
+     trk->cluster[trk->entry].dts              = pkt->dts;
+     trk->cluster[trk->entry].pts              = pkt->pts;
++    if (!trk->entry) {
++        trk->first_end_pts = AV_NOPTS_VALUE;
++    } else if (trk->first_end_pts != AV_NOPTS_VALUE &&
++               pkt->pts != AV_NOPTS_VALUE && pkt->pts < trk->cluster[0].pts) {
++        /* This sample is presented before the first one of the fragment (open
++         * GOP), so the fragment does not start with its first sample, and
++         * that one gets its own pts back. */
++        int64_t cts = trk->cluster[0].pts - trk->cluster[0].dts;
++        if (cts == (int32_t)cts) {
++            trk->cluster[0].cts = cts;
++            if (cts)
++                trk->flags |= MOV_TRACK_CTTS;
++            trk->end_pts = FFMAX(trk->end_pts, trk->first_end_pts);
++        }
++        trk->first_end_pts = AV_NOPTS_VALUE;
++    }
+     if (!trk->squash_fragment_samples_to_one &&
+         !trk->entry && trk->start_dts != AV_NOPTS_VALUE) {
+         if (!trk->frag_discont) {
+@@ -7462,8 +7495,11 @@ int ff_mov_write_packet(AVFormatContext *s, AVPacket *pkt)
+              * the packet causing the fragment to be written. */
+             if ((mov->flags & FF_MOV_FLAG_DASH &&
+                 !(mov->flags & (FF_MOV_FLAG_GLOBAL_SIDX | FF_MOV_FLAG_SKIP_SIDX))) ||
+-                mov->mode == MODE_ISM)
++                mov->mode == MODE_ISM) {
++                if (mov->mode != MODE_ISM && pkt->pts != AV_NOPTS_VALUE)
++                    trk->first_end_pts = pkt->pts + pkt->duration;
+                 pkt->pts = pkt->dts + trk->end_pts - trk->cluster[trk->entry].dts;
++            }
+         } else {
+             /* New fragment, but discontinuous from previous fragments.
+              * Pretend the duration sum of the earlier fragments is
+diff --git a/libavformat/movenc.h b/libavformat/movenc.h
+index c375659c93..28b4266ac2 100644
+--- a/libavformat/movenc.h
++++ b/libavformat/movenc.h
+@@ -138,6 +138,7 @@ typedef struct MOVTrack {
+     int64_t     start_cts;
+     int64_t     end_pts;
+     int64_t     elst_end_pts;
++    int64_t     first_end_pts; ///< own end of the fragment's first sample if it was moved to end_pts
+     int         end_reliable;
+     int64_t     dts_shift;
+ 

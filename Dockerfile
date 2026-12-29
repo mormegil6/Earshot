@@ -120,13 +120,17 @@ RUN cd /tmp/ && \
   echo "${FFMPEG_SHA256}  ffmpeg-${FFMPEG_VERSION}.tar.xz" | sha256sum -c - && \
   xz -dc ffmpeg-${FFMPEG_VERSION}.tar.xz | tar -xf - && rm ffmpeg-${FFMPEG_VERSION}.tar.xz
 
-# Three fixes not yet in an FFmpeg release, applied in order with
+# Six fixes not yet in an FFmpeg release, applied in order with
 # no fuzz (GNU patch -F0, so a patch that no longer fits stops the build). Each
 # patch file names its upstream pull request; delete it when a release carries
 # it. 01: no bitstreamSwitching attribute (PR 27036). 02: the
 # codecs value "Opus", the ISO BMFF sample entry, in fMP4 manifests (PR 27032;
 # FFmpeg master fixes the same fault with PR 27030). 03: join, which puts the
 # four audio tracks together, ends when they end unevenly (FFmpeg PR 27406).
+# 04: maxSegmentDuration covers the longest segment, and the manifest's
+# durations keep every digit (PR 27133). 05: the first picture of an open-GOP
+# segment (mostly HEVC) keeps its own timestamp (after PR 24884). 06:
+# startWithSAP is measured from the video (PR 27123).
 COPY patches/ffmpeg/ /tmp/ffmpeg-patches/
 RUN for p in /tmp/ffmpeg-patches/*.patch; do [ -e "$p" ] || continue; patch -d /tmp/ffmpeg-${FFMPEG_VERSION} -p1 -F0 < "$p" || exit 1; done
 
