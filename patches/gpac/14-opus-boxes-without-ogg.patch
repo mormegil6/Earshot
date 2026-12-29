@@ -1,4 +1,4 @@
-GPAC 372ac036e368 (master, 2026-12-17): not submitted yet
+GPAC 372ac036e368 (master, 2026-12-17): gpac/gpac#4261, the fix for #4260
 
 The two boxes that describe Opus in MP4 were compiled in only together with
 GPAC's Ogg support, although they have nothing to do with the Ogg container.

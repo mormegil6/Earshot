@@ -1,4 +1,4 @@
-GPAC 372ac036e368 (master, 2026-12-17): not submitted yet
+GPAC 372ac036e368 (master, 2026-12-17): gpac/gpac#4263, the fix for #4262
 
 When a fragment's tfdt was later than the end of the samples before it, GPAC
 counted that gap again at every later fragment, so the track drifted later by
