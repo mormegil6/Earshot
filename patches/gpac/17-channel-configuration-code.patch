@@ -1,0 +1,126 @@
+GPAC 372ac036e368 (master, 2026-12-17): gpac/gpac#4223, the fix for #4222
+
+The value of AudioChannelConfiguration is a layout code (ISO/IEC 23003-3), and
+the dasher wrote the number of channels for Opus and AAC: 16 is 5.1.4
+loudspeakers there, not 16 channels. It now writes the code of the layout, and
+no element for a layout without one. Ambisonic Opus (channel mapping family 2)
+has none, so the programme gets no element and the stereo keep-alive keeps the
+value 2.
+
+The other three files are the rest of the pull request (GPAC's own DASH reader,
+the HLS conversion and the table of layouts) and are not used here. Delete this
+file when GPAC merges the change and GPAC_COMMIT moves past it.
+
+--- a/src/filters/dasher.c
++++ b/src/filters/dasher.c
+@@ -610,6 +610,19 @@ static GF_DasherPeriod *dasher_new_period()
+ 	return period;
+ }
+ 
++//Opus channel mapping families other than 0 and 1 (2 and 3 for ambisonics, 255 for none) carry no loudspeaker layout
++static Bool dasher_opus_non_speaker(GF_DashStream *ds)
++{
++	const GF_PropertyValue *p;
++	GF_OpusConfig ocfg;
++	if (ds->codec_id != GF_CODECID_OPUS) return GF_FALSE;
++	p = gf_filter_pid_get_property(ds->ipid, GF_PROP_PID_DECODER_CONFIG);
++	if (!p || !p->value.data.ptr) return GF_FALSE;
++	memset(&ocfg, 0, sizeof(GF_OpusConfig));
++	if (gf_odf_opus_cfg_parse(p->value.data.ptr, p->value.data.size, &ocfg) != GF_OK) return GF_FALSE;
++	return (ocfg.ChannelMappingFamily > 1) ? GF_TRUE : GF_FALSE;
++}
++
+ #ifndef GPAC_DISABLE_AV_PARSERS
+ static GF_Err dasher_get_audio_info_with_m4a_sbr_ps(GF_DashStream *ds, const GF_PropertyValue *dsi, u32 *SampleRate, u32 *Channels)
+ {
+@@ -3068,7 +3081,7 @@ static void dasher_update_rep(GF_DasherCtx *ctx, GF_DashStream *ds)
+ 		Bool use_ac4 = GF_FALSE;
+ 		Bool use_dtshd = GF_FALSE;
+ 		Bool use_dtsx = GF_FALSE;
+-		GF_MPD_Descriptor *desc, *desc_audio=NULL;
++		GF_MPD_Descriptor *desc=NULL, *desc_audio=NULL;
+ 		char value[256];
+ 		ds->rep->samplerate = ds->sr;
+ 
+@@ -3130,8 +3143,20 @@ static void dasher_update_rep(GF_DasherCtx *ctx, GF_DashStream *ds)
+ 			sprintf(value, LLX, ds->ch_layout);
+ 			desc = gf_mpd_descriptor_new(NULL, "tag:dts.com,2018:uhd:audio_channel_configuration", value);
+ 		} else if (!use_cicp) {
+-			sprintf(value, "%d", ds->nb_ch);
+-			desc = gf_mpd_descriptor_new(NULL, "urn:mpeg:dash:23003:3:audio_channel_configuration:2011", value);
++			//the value is a channelConfigurationIndex of ISO/IEC 23003-3, not a channel count (ISO/IEC 23009-1 5.8.5.4)
++			//indices 1 to 13 match ISO/IEC 23001-8 ChannelConfiguration, 14 and up are reserved
++			//a layout without an index, such as ambisonics, gets no AudioChannelConfiguration
++			u32 val = 255;
++			if (ds->ch_layout) {
++				//an explicit layout without an index gets no element, the channel counts are not a layout
++				val = gf_audio_fmt_get_cicp_from_layout(ds->ch_layout);
++			} else if (!dasher_opus_non_speaker(ds)) {
++				val = gf_audio_fmt_get_cicp_layout(ds->nb_ch, ds->nb_surround, ds->nb_lfe);
++			}
++			if (val && (val<=13)) {
++				sprintf(value, "%u", val);
++				desc = gf_mpd_descriptor_new(NULL, "urn:mpeg:dash:23003:3:audio_channel_configuration:2011", value);
++			}
+ 		} else {
+ 			u32 val1 = ds->ch_layout ? gf_audio_fmt_get_cicp_from_layout(ds->ch_layout) : 255;
+ 			u32 val2 = gf_audio_fmt_get_cicp_layout(ds->nb_ch, ds->nb_surround, ds->nb_lfe);
+@@ -3146,7 +3171,7 @@ static void dasher_update_rep(GF_DasherCtx *ctx, GF_DashStream *ds)
+ 
+ 		gf_mpd_del_list(ds->rep->audio_channels, gf_mpd_descriptor_free, GF_TRUE);
+ 
+-		gf_list_add(ds->rep->audio_channels, desc);
++		if (desc) gf_list_add(ds->rep->audio_channels, desc);
+ 		if (desc_audio) gf_list_add(ds->rep->audio_channels, desc_audio);
+ 
+ 		if (ds->atmos_complexity_type) {
+--- a/src/media_tools/dash_client.c
++++ b/src/media_tools/dash_client.c
+@@ -10878,7 +10878,13 @@ u32 gf_dash_group_get_audio_channels(GF_DashClient *dash, u32 idx)
+ 			continue;
+ 
+ 		if (!strcmp(mpd_desc->scheme_id_uri, "urn:mpeg:dash:23003:3:audio_channel_configuration:2011")) {
+-			return atoi(mpd_desc->value);
++			//the value is a channelConfigurationIndex of ISO/IEC 23003-3, 1 to 13 matching ISO/IEC 23001-8
++			//a larger value is reserved there, and older manifests wrote the channel count: read it as a count
++			u32 val = atoi(mpd_desc->value);
++			u32 nb_ch = 0;
++			if (val && (val<=13))
++				nb_ch = gf_audio_fmt_get_num_channels_from_layout( gf_audio_fmt_get_layout_from_cicp(val) );
++			return nb_ch ? nb_ch : val;
+ 		}
+ 		if (!strcmp(mpd_desc->scheme_id_uri, "urn:mpeg:mpegB:cicp:ChannelConfiguration")) {
+ 			return gf_audio_fmt_get_num_channels_from_layout( gf_audio_fmt_get_layout_from_cicp(atoi(mpd_desc->value)));
+--- a/src/media_tools/mpd.c
++++ b/src/media_tools/mpd.c
+@@ -2279,12 +2279,16 @@ retry_import:
+ 				rep->samplerate = samplerate;
+ 			}
+ 			if (num_channels) {
+-				GF_MPD_Descriptor *desc;
+-				GF_SAFEALLOC(desc, GF_MPD_Descriptor);
++				GF_MPD_Descriptor *desc = NULL;
++				//the value is a channelConfigurationIndex of ISO/IEC 23003-3, not a channel count (ISO/IEC 23009-1 5.8.5.4)
++				u32 ch_cfg = gf_audio_fmt_get_cicp_layout(num_channels, 0, 0);
++				if (ch_cfg && (ch_cfg<=13)) {
++					GF_SAFEALLOC(desc, GF_MPD_Descriptor);
++				}
+ 				if (desc) {
+ 					char szChan[10];
+ 					desc->scheme_id_uri = gf_strdup("urn:mpeg:dash:23003:3:audio_channel_configuration:2011");
+-					snprintf(szChan, 10, "%d", num_channels);
++					snprintf(szChan, 10, "%u", ch_cfg);
+ 					desc->value = gf_strdup(szChan);
+ 					if (!rep->audio_channels) rep->audio_channels = gf_list_new();
+ 					gf_list_add(rep->audio_channels, desc);
+--- a/src/utils/constants.c
++++ b/src/utils/constants.c
+@@ -914,7 +914,7 @@ static const GF_CICPAudioLayout GF_CICPLayouts[] =
+ 	{4, "3/1.0", GF_AUDIO_CH_FRONT_LEFT | GF_AUDIO_CH_FRONT_RIGHT | GF_AUDIO_CH_FRONT_CENTER | GF_AUDIO_CH_REAR_CENTER },
+ 	{5, "3/2.0", GF_AUDIO_CH_FRONT_LEFT | GF_AUDIO_CH_FRONT_RIGHT | GF_AUDIO_CH_FRONT_CENTER | GF_AUDIO_CH_SURROUND_LEFT | GF_AUDIO_CH_SURROUND_RIGHT },
+ 	{6, "3/2.1", GF_AUDIO_CH_FRONT_LEFT | GF_AUDIO_CH_FRONT_RIGHT | GF_AUDIO_CH_FRONT_CENTER | GF_AUDIO_CH_SURROUND_LEFT | GF_AUDIO_CH_SURROUND_RIGHT | GF_AUDIO_CH_LFE },
+-	{7, "5/2.1", GF_AUDIO_CH_FRONT_LEFT | GF_AUDIO_CH_FRONT_RIGHT | GF_AUDIO_CH_FRONT_CENTER | GF_AUDIO_CH_SURROUND_LEFT | GF_AUDIO_CH_SURROUND_RIGHT | GF_AUDIO_CH_LFE },
++	{7, "5/2.1", GF_AUDIO_CH_FRONT_LEFT | GF_AUDIO_CH_FRONT_RIGHT | GF_AUDIO_CH_FRONT_CENTER | GF_AUDIO_CH_FRONT_CENTER_LEFT | GF_AUDIO_CH_FRONT_CENTER_RIGHT | GF_AUDIO_CH_SURROUND_LEFT | GF_AUDIO_CH_SURROUND_RIGHT | GF_AUDIO_CH_LFE },
+ 	{8, "1+1", GF_AUDIO_CH_FRONT_LEFT | GF_AUDIO_CH_FRONT_RIGHT },
+ 	{9, "2/1.0", GF_AUDIO_CH_FRONT_LEFT | GF_AUDIO_CH_FRONT_RIGHT | GF_AUDIO_CH_REAR_CENTER },
+ 	{10, "2/2.0", GF_AUDIO_CH_FRONT_LEFT | GF_AUDIO_CH_FRONT_RIGHT | GF_AUDIO_CH_SURROUND_LEFT | GF_AUDIO_CH_SURROUND_RIGHT },
