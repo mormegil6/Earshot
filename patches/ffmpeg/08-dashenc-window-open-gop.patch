@@ -1,0 +1,55 @@
+FFmpeg 9.1: our own fix. FFmpeg PR 26253 (https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26253) rewrites this code and still had the same fault at cf6150f1b1; reported there on 2026-12-29 with the fix for
+that branch (https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26253#issuecomment-122584).
+Delete this patch when the earshot image moves to an FFmpeg release whose DASH muxer measures the segment up to its last picture, not up to the next key frame.
+
+ISO/IEC 23009-1 Table 3: @timeShiftBufferDepth is the duration that is guaranteed to be available. With open GOPs, the default for HEVC from x265 and from Apple's
+encoder, it was too long by the leading pictures of every segment: 213.5 s where 200.2 s were listed. minBufferTime was too long as well.
+The muxer now uses the duration it also writes in the segment list. Closed GOPs without gaps give the same manifest as before. The first segment of an open-GOP stream
+is shorter by the leading pictures (1.87 s), and ffmpeg drops the fraction, so the first manifest says minimumUpdatePeriod PT1S, and PT2S from the second on. The same
+happens to suggestedPresentationDelay when it is not set (DASH_SPD=0), and to closed GOPs only where pictures are missing before a key frame.
+The value is the last segment's duration times the window size. Where segments differ in length it is still an estimate.
+
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bart=C5=82omiej=20Mr=C3=B3z?= <mormegil6@gmail.com>
+Date: Tue, 29 Dec 2026 21:58:48 +0100
+Subject: [PATCH] avformat/dashenc: end the segment duration where the segment
+ ends
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+c->last_duration was measured from the start of the segment to the pts of
+the next key frame. With open GOPs the segment ends earlier, at the first
+of the leading pictures that follow this key frame. HEVC from x265 with
+four leading pictures got 2.135467 s for segments of 2.002 s, and
+timeShiftBufferDepth, 100 times that, said 213.5 s where 200.2 s were
+listed. ISO/IEC 23009-1 defines it as the duration that is guaranteed to
+be available. minBufferTime was too long for the same reason.
+
+Measure up to os->max_pts instead, the end of the last picture shown in
+the segment. dash_flush() writes the same difference to the segment list,
+and dash_write_trailer() already uses it when no segment was written.
+
+Signed-off-by: Bartłomiej Mróz <mormegil6@gmail.com>
+---
+ libavformat/dashenc.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/libavformat/dashenc.c b/libavformat/dashenc.c
+index 02e4ffdb80..9e729b5b04 100644
+--- a/libavformat/dashenc.c
++++ b/libavformat/dashenc.c
+@@ -2356,7 +2356,9 @@ static int dash_write_packet(AVFormatContext *s, AVPacket *pkt)
+         av_compare_ts(elapsed_duration, st->time_base,
+                       seg_end_duration, AV_TIME_BASE_Q) >= 0) {
+         if (!c->has_video || st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
+-            c->last_duration = av_rescale_q(pkt->pts - os->start_pts,
++            // max_pts is where the segment ends. With open GOPs the key frame
++            // is later, by the leading pictures that follow it.
++            c->last_duration = av_rescale_q(os->max_pts - os->start_pts,
+                     st->time_base,
+                     AV_TIME_BASE_Q);
+             c->total_duration = av_rescale_q(pkt->pts - os->first_pts,
+-- 
+2.98.0
+
