@@ -11,7 +11,7 @@ import history from "./history";
 import DashSettings from "./DashSettings";
 import DashStreamInfo from "./DashStreamInfo";
 import GainSliderBox from "./GainSliderBox";
-import { fetchProgrammeChannels } from "./opusChannels";
+import { programmeChannelsReader } from "./opusChannels";
 import { Video, videoPlayer } from "./Video";
 import VideoInfo from "./VideoInfo";
 
@@ -145,6 +145,8 @@ class DashPlayer extends React.Component {
     dashPlayer.updateSettings(settings);
     dashPlayer.initialize(videoPlayer, url, true);
 
+    const readChannels = programmeChannelsReader();
+    let channelsError = null;
     dashPlayer.on(dashjs.MediaPlayer.events.MANIFEST_LOADED, async (event) => {
       const { data } = event;
       // the newest Period: GPAC writes one per encoder run
@@ -155,27 +157,34 @@ class DashPlayer extends React.Component {
       );
       let numChannels;
       try {
-        numChannels = await fetchProgrammeChannels(
+        numChannels = await readChannels(
           period,
-          new URL(data.url || url, window.location.href).href
+          new URL(data.url || url, window.location.href).href,
+          data.availabilityStartTime
         );
       } catch (err) {
-        this.setState({ isLoading: false, error: err.message });
+        // read again with the next manifest
+        channelsError = err.message;
+        this.setState({ isLoading: false, error: channelsError });
         return;
       }
       if (isLoading) {
         this.setupStreamInfo();
       }
-      this.setState({
+      const readNow = channelsError;
+      channelsError = null;
+      this.setState(({ error }) => ({
         availabilityStartTime: data.availabilityStartTime,
         dashProfiles: data.profiles,
+        // only the error of a channel count that is known now goes away
+        error: readNow && error === readNow ? null : error,
         isLoading: false,
         liveLatency: dashPlayer.getCurrentLiveLatency(),
         minUpdatePeriod: data.minimumUpdatePeriod,
         numChannels,
         suggestedPresentationDelay: data.suggestedPresentationDelay,
         videoAdaptationSets,
-      });
+      }));
     });
     dashPlayer.on(dashjs.MediaPlayer.events.ERROR, (error) => {
       let errorMessage = error.error.message;
@@ -208,12 +217,11 @@ class DashPlayer extends React.Component {
 
   renderVideoBox() {
     const { isLoading, videoAdaptationSets } = this.state;
-    const isAudioOnly = !isLoading && !videoAdaptationSets.length;
-
-    if (isLoading) {
+    // no sets yet: still loading, or an error came before the first manifest
+    if (isLoading || !videoAdaptationSets) {
       return DashPlayer.renderHiddenVideoElementDiv();
     }
-    if (isAudioOnly) {
+    if (!videoAdaptationSets.length) {
       return (
         <div className="VideoBox InfoBox">
           <div className="AudioOnlyBox">Audio-only Stream</div>
@@ -225,9 +233,7 @@ class DashPlayer extends React.Component {
     return (
       <div className="VideoBox InfoBox">
         <Video />
-        {videoAdaptationSets && (
-          <VideoInfo videoAdaptationSets={videoAdaptationSets} />
-        )}
+        <VideoInfo videoAdaptationSets={videoAdaptationSets} />
         {this.renderDashSettings()}
       </div>
     );

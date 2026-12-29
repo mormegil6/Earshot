@@ -47,12 +47,8 @@ export function initUrl(rep, manifestUrl) {
   return new URL(name, manifestUrl).href;
 }
 
-export async function fetchProgrammeChannels(period, manifestUrl) {
-  const rep = programmeRepresentation(period);
-  if (!rep) {
-    throw new Error("the manifest has no Opus track");
-  }
-  const response = await fetch(initUrl(rep, manifestUrl));
+async function fetchChannels(address) {
+  const response = await fetch(address);
   const channels = response.ok
     ? opusChannels(new Uint8Array(await response.arrayBuffer()))
     : 0;
@@ -60,4 +56,33 @@ export async function fetchProgrammeChannels(period, manifestUrl) {
     throw new Error("the channel count could not be read from the stream");
   }
   return channels;
+}
+
+// Returns a function that gives the programme's channel count for a manifest.
+// A live manifest is loaded again every few seconds, so the header is fetched
+// only when it can have changed: a new address, or a new show at the old one
+// (another start time). When that fetch fails, a count already read from the
+// same manifest address stays.
+export function programmeChannelsReader() {
+  let last = null;
+  return async (period, manifestUrl, startTime) => {
+    const rep = programmeRepresentation(period);
+    if (!rep) {
+      throw new Error("the manifest has no Opus track");
+    }
+    const key = `${Number(startTime)} ${initUrl(rep, manifestUrl)}`;
+    if (last && last.key === key) {
+      return last.channels;
+    }
+    try {
+      const channels = await fetchChannels(initUrl(rep, manifestUrl));
+      last = { key, manifestUrl, channels };
+      return channels;
+    } catch (err) {
+      if (last && last.manifestUrl === manifestUrl) {
+        return last.channels;
+      }
+      throw err;
+    }
+  };
 }
