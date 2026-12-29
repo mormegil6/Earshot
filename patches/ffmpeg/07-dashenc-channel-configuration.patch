@@ -1,0 +1,291 @@
+FFmpeg 9.1: backport of FFmpeg PR 26892 (https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26892, commit 55a792f011), a fix for FFmpeg issue 26837, open upstream, and one correction of our own on top of it.
+Delete this patch when the earshot image moves to an FFmpeg release that carries the pull request, once the two cases below are right there.
+
+The value of AudioChannelConfiguration is a layout code (ISO/IEC 23003-3), and the DASH muxer wrote the number of channels: 16 is 5.1.4 loudspeakers there, not 16 channels.
+The pull request writes the code of the layout, and no element for a layout without one.
+
+The second commit is not in the pull request; the two cases were reported there on 2026-12-22. Ambisonic Opus made from a 4.0 input, which is what a 1st-order push from OBS is, was still declared as code 4, 3/1.0 loudspeakers.
+And 5.0 and 5.1 lost their codes with every codec except AAC.
+
+From d49dd1fa494b1f5f6db9a0cb019ec241fea11489 Mon Sep 17 00:00:00 2001
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Tue, 15 Dec 2026 19:00:11 +0000
+Subject: [PATCH 1/2] avformat/dashenc: signal the audio channel configuration
+ by layout
+
+The 2011 DASH scheme uses the channelConfigurationIndex in ISO/IEC
+23003-3. Writing the number of channels advertises 7.1 as dual mono.
+
+Match the representation's speaker positions against the ISO layout
+table regardless of sample order. Keep the ordered lookup for MOV.
+For AAC, allow an explicit AudioSpecificConfig to identify a setup
+such as 5.1 when FFmpeg labels the surround pair as back speakers.
+Omit the descriptor when there is no configuration in the 2011 scheme.
+
+Add a manifest test covering two different eight-channel layouts,
+ordinary 5.1 AAC and a four-channel layout with index 10.
+
+Fixes #26837.
+
+Assisted-by: Fairy
+---
+ libavformat/dashenc.c                    | 30 ++++++++++++++++++++++--
+ libavformat/mov_chan.c                   | 20 +++++++---------
+ libavformat/mov_chan.h                   |  6 ++---
+ libavformat/movenc.c                     |  7 +++---
+ tests/fate/dashenc.mak                   |  9 +++++++
+ tests/ref/fate/dash-audio-channel-config |  7 ++++++
+ 6 files changed, 59 insertions(+), 20 deletions(-)
+ create mode 100644 tests/ref/fate/dash-audio-channel-config
+
+diff --git a/libavformat/dashenc.c b/libavformat/dashenc.c
+index 9dcec683dd..a214d4ffcf 100644
+--- a/libavformat/dashenc.c
++++ b/libavformat/dashenc.c
+@@ -32,6 +32,7 @@
+ #include "libavutil/avutil.h"
+ #include "libavutil/avstring.h"
+ #include "libavutil/bprint.h"
++#include "libavutil/common.h"
+ #include "libavutil/intreadwrite.h"
+ #include "libavutil/mathematics.h"
+ #include "libavutil/mem.h"
+@@ -44,6 +45,7 @@
+ #include "libavcodec/avcodec.h"
+ #include "libavcodec/h264.h"
+ #include "libavcodec/hevc/hevc.h"
++#include "libavcodec/mpeg4audio.h"
+ 
+ #include "avformat.h"
+ #include "avio_internal.h"
+@@ -52,6 +54,7 @@
+ #include "http.h"
+ #endif
+ #include "internal.h"
++#include "mov_chan.h"
+ #include "mux.h"
+ #include "nal.h"
+ #include "os_support.h"
+@@ -719,6 +722,26 @@ static int adaptation_set_sap(AVFormatContext *s, int as_index, int final)
+     return sap;
+ }
+ 
++static int dash_audio_channel_config(AVFormatContext *s, const AVCodecParameters *par)
++{
++    int config = ff_mov_get_channel_config_from_layout(&par->ch_layout, 0);
++
++    /* AAC can describe its surround pair as BL/BR in AVChannelLayout while
++     * signalling Ls/Rs in AudioSpecificConfig (e.g. configuration 6). */
++    if (!config && par->codec_id == AV_CODEC_ID_AAC && par->extradata_size) {
++        MPEG4AudioConfig asc = { 0 };
++        uint64_t speakers = av_channel_layout_subset(&par->ch_layout, UINT64_MAX);
++
++        if (av_popcount64(speakers) == par->ch_layout.nb_channels &&
++            avpriv_mpeg4audio_get_config2(&asc, par->extradata, par->extradata_size, 0, s) >= 0 &&
++            asc.channels > 0 && asc.channels == par->ch_layout.nb_channels)
++            config = asc.chan_config;
++    }
++
++    /* ISO/IEC 23003-3:2020, Table 73 reserves indices 14 through 31. */
++    return config <= 13 ? config : 0;
++}
++
+ static int write_adaptation_set(AVFormatContext *s, AVIOContext *out, int as_index,
+                                 int final)
+ {
+@@ -805,10 +828,13 @@ static int write_adaptation_set(AVFormatContext *s, AVIOContext *out, int as_ind
+                 avio_printf(out, " codingDependency=\"false\"");
+             avio_printf(out, ">\n");
+         } else {
++            int config = dash_audio_channel_config(s, os->ctx->streams[0]->codecpar);
++
+             avio_printf(out, "\t\t\t<Representation id=\"%d\" mimeType=\"audio/%s\" codecs=\"%s\"%s audioSamplingRate=\"%d\">\n",
+                 i, os->format_name, os->codec_str, bandwidth_str, s->streams[i]->codecpar->sample_rate);
+-            avio_printf(out, "\t\t\t\t<AudioChannelConfiguration schemeIdUri=\"urn:mpeg:dash:23003:3:audio_channel_configuration:2011\" value=\"%d\" />\n",
+-                s->streams[i]->codecpar->ch_layout.nb_channels);
++            if (config)
++                avio_printf(out, "\t\t\t\t<AudioChannelConfiguration schemeIdUri=\"urn:mpeg:dash:23003:3:audio_channel_configuration:2011\" value=\"%d\" />\n",
++                            config);
+         }
+         if (!final && c->write_prft && os->producer_reference_time_str[0]) {
+             avio_printf(out, "\t\t\t\t<ProducerReferenceTime id=\"%d\" inband=\"true\" type=\"%s\" wallClockTime=\"%s\" presentationTime=\"%"PRId64"\">\n",
+diff --git a/libavformat/mov_chan.c b/libavformat/mov_chan.c
+index 88bab2e879..6d60153199 100644
+--- a/libavformat/mov_chan.c
++++ b/libavformat/mov_chan.c
+@@ -451,7 +451,8 @@ static uint32_t mov_get_channel_label(enum AVChannel channel)
+     return 0;
+ }
+ 
+-static int is_layout_valid_for_tag(const AVChannelLayout *ch_layout, uint32_t tag, const struct MovChannelLayoutMap *map)
++static int is_layout_valid_for_tag(const AVChannelLayout *ch_layout, uint32_t tag,
++                                   const struct MovChannelLayoutMap *map, int ordered)
+ {
+     const struct MovChannelLayoutMap *layout_map;
+     int channels = ch_layout->nb_channels;
+@@ -464,7 +465,9 @@ static int is_layout_valid_for_tag(const AVChannelLayout *ch_layout, uint32_t ta
+     if (layout_map) {
+         int i;
+         for (i = 0; i < channels; i++) {
+-            if (av_channel_layout_channel_from_index(ch_layout, i) != layout_map[i].id)
++            enum AVChannel id = layout_map[i].id;
++            if (ordered ? av_channel_layout_channel_from_index(ch_layout, i) != id
++                        : av_channel_layout_index_from_channel(ch_layout, id) < 0)
+                 break;
+         }
+         if (i == channels)
+@@ -493,7 +496,7 @@ int ff_mov_get_channel_layout_tag(const AVCodecParameters *par,
+     if (layouts) {
+         /* find the layout tag for the specified channel layout */
+         for (i = 0; layouts[i] != 0; i++)
+-            if (is_layout_valid_for_tag(&par->ch_layout, layouts[i], mov_ch_layout_map))
++            if (is_layout_valid_for_tag(&par->ch_layout, layouts[i], mov_ch_layout_map, 1))
+                 break;
+ 
+         tag = layouts[i];
+@@ -710,17 +713,12 @@ static const enum AVChannel iso_channel_position[] = {
+     // 127: unknown /undefined
+ };
+ 
+-int ff_mov_get_channel_config_from_layout(const AVChannelLayout *layout, int *config)
++int ff_mov_get_channel_config_from_layout(const AVChannelLayout *layout, int ordered)
+ {
+-    // Set default value which means any setup in 23001-8
+-    *config = 0;
+     for (int i = 0; iso_ch_layout_map[i].tag & 0xffff; i += 1 + (iso_ch_layout_map[i].tag & 0xffff)) {
+-        if (is_layout_valid_for_tag(layout, iso_ch_layout_map[i].tag, &iso_ch_layout_map[i])) {
+-            *config = iso_ch_layout_map[i].tag >> 16;
+-            break;
+-        }
++        if (is_layout_valid_for_tag(layout, iso_ch_layout_map[i].tag, &iso_ch_layout_map[i], ordered))
++            return iso_ch_layout_map[i].tag >> 16;
+     }
+-
+     return 0;
+ }
+ 
+diff --git a/libavformat/mov_chan.h b/libavformat/mov_chan.h
+index 51f24176f6..9a73467c56 100644
+--- a/libavformat/mov_chan.h
++++ b/libavformat/mov_chan.h
+@@ -164,10 +164,10 @@ int ff_mov_read_chan(AVFormatContext *s, AVIOContext *pb, AVStream *st,
+                      int64_t size);
+ 
+ /**
+- * Get ISO/IEC 23001-8 ChannelConfiguration from AVChannelLayout.
+- *
++ * Return the ISO/IEC 23001-8 ChannelConfiguration, or zero for an unlisted layout.
++ * If ordered is set, the channel order must also match.
+  */
+-int ff_mov_get_channel_config_from_layout(const AVChannelLayout *layout, int *config);
++int ff_mov_get_channel_config_from_layout(const AVChannelLayout *layout, int ordered);
+ 
+ /**
+  * Get ISO/IEC 23001-8 OutputChannelPosition from AVChannelLayout.
+diff --git a/libavformat/movenc.c b/libavformat/movenc.c
+index 5863f18d2f..7cdbde7a2d 100644
+--- a/libavformat/movenc.c
++++ b/libavformat/movenc.c
+@@ -1396,14 +1396,13 @@ static int mov_write_btrt_tag(AVIOContext *pb, MOVTrack *track)
+ static int mov_write_chnl_tag(AVFormatContext *s, AVIOContext *pb, MOVTrack *track)
+ {
+     int64_t pos = avio_tell(pb);
+-    int config = 0;
++    int config;
+     int ret;
+     uint8_t *speaker_pos = NULL;
+     const AVChannelLayout *layout = &track->par->ch_layout;
+ 
+-    ret = ff_mov_get_channel_config_from_layout(layout, &config);
+-    if (ret || !config) {
+-        config = 0;
++    config = ff_mov_get_channel_config_from_layout(layout, 1);
++    if (!config) {
+         speaker_pos = av_malloc(layout->nb_channels);
+         if (!speaker_pos)
+             return AVERROR(ENOMEM);
+diff --git a/tests/fate/dashenc.mak b/tests/fate/dashenc.mak
+index 4b44b9a0d6..1d2a1c9b44 100644
+--- a/tests/fate/dashenc.mak
++++ b/tests/fate/dashenc.mak
+@@ -24,6 +24,15 @@ fate-dash-mpd-timing: tests/data/dash_mpd_timing.mpd
+ fate-dash-mpd-timing: CMD = sed -n -e /suggestedPresentationDelay=/p -e /availabilityStartTime=/p $(TARGET_PATH)/tests/data/dash_mpd_timing.mpd
+ fate-dash-mpd-timing: CMP = diff
+ 
++FATE_DASHENC_LAVFI-$(call ALLYES, LAVFI_INDEV ANULLSRC_FILTER PCM_U8_DECODER ARESAMPLE_FILTER AAC_ENCODER DASH_MUXER FILE_PROTOCOL) += fate-dash-audio-channel-config
++fate-dash-audio-channel-config: CLEANFILES = tests/data/fate/dash-channel-config*
++fate-dash-audio-channel-config: CMD = ffmpeg -auto_conversion_filters -f lavfi -i anullsrc=r=48000:d=0.1 \
++    -map 0:a -map 0:a -map 0:a -map 0:a -c:a aac \
++    -ch_layout:a:0 7.1 -ch_layout:a:1 octagonal -ch_layout:a:2 5.1 -ch_layout:a:3 "quad(side)" \
++    -adaptation_sets id=0,streams=a -single_file 1 -f dash $(TARGET_PATH)/tests/data/fate/dash-channel-config.mpd && \
++    sed -n -e "s/.*<Representation id=.\([0-9]*\). .*/Representation \1/p" \
++           -e "s/^[[:space:]]*\(<AudioChannelConfiguration .*\)/\1/p" tests/data/fate/dash-channel-config.mpd
++
+ tests/data/dash_big_init.mpd: ffmpeg$(PROGSSUF)$(EXESUF) | tests/data
+ 	$(M)$(TARGET_EXEC) $(TARGET_PATH)/$< -nostdin \
+ 	-filter_complex "aevalsrc=cos(2*PI*t)*sin(2*PI*(440+4*t)*t):d=2:s=16000,asplit=100" \
+diff --git a/tests/ref/fate/dash-audio-channel-config b/tests/ref/fate/dash-audio-channel-config
+new file mode 100644
+index 0000000000..df5e080284
+--- /dev/null
++++ b/tests/ref/fate/dash-audio-channel-config
+@@ -0,0 +1,7 @@
++Representation 0
++<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="12" />
++Representation 1
++Representation 2
++<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="6" />
++Representation 3
++<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="10" />
+-- 
+2.98.0
+
+
+From cca8dc6cad94938d9080f0d14b4d3622bdaba8a6 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Bart=C5=82omiej=20Mr=C3=B3z?= <mormegil6@gmail.com>
+Date: Tue, 29 Dec 2026 19:12:38 +0100
+Subject: [PATCH 2/2] avformat/dashenc: no channel configuration for Opus
+ without loudspeakers
+
+Opus channel mapping families 2 and 3 (ambisonics) and 255 assign no loudspeakers, but libopusenc keeps the layout of its input, so a first-order stream made from 4.0 was declared as configuration 4, 3/1.0. Write no AudioChannelConfiguration for them.
+
+5.0 and 5.1 with back speakers, FFmpeg's default for five and six channels, had no match in the table with any codec except AAC. Write 5 and 6.
+---
+ libavformat/dashenc.c | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/libavformat/dashenc.c b/libavformat/dashenc.c
+index a214d4ffcf..02e4ffdb80 100644
+--- a/libavformat/dashenc.c
++++ b/libavformat/dashenc.c
+@@ -724,7 +724,26 @@ static int adaptation_set_sap(AVFormatContext *s, int as_index, int final)
+ 
+ static int dash_audio_channel_config(AVFormatContext *s, const AVCodecParameters *par)
+ {
+-    int config = ff_mov_get_channel_config_from_layout(&par->ch_layout, 0);
++    int config;
++
++    /* Only the Opus channel mapping families 0 and 1 assign loudspeakers
++     * (RFC 7845, 5.1.1). Families 2 and 3 are ambisonics (RFC 8486), 255
++     * leaves the channels undefined, and the encoder keeps the layout of its
++     * input under all of them. The family is byte 18 of the OpusHead. */
++    if (par->codec_id == AV_CODEC_ID_OPUS && par->extradata_size >= 19 &&
++        par->extradata[18] > 1)
++        return 0;
++
++    config = ff_mov_get_channel_config_from_layout(&par->ch_layout, 0);
++
++    /* FFmpeg labels the surround pair of its default 5.0 and 5.1 as back
++     * speakers, the table as Ls/Rs. */
++    if (!config &&
++        !av_channel_layout_compare(&par->ch_layout, &(AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT0_BACK))
++        config = 5;
++    if (!config &&
++        !av_channel_layout_compare(&par->ch_layout, &(AVChannelLayout)AV_CHANNEL_LAYOUT_5POINT1_BACK))
++        config = 6;
+ 
+     /* AAC can describe its surround pair as BL/BR in AVChannelLayout while
+      * signalling Ls/Rs in AudioSpecificConfig (e.g. configuration 6). */
+-- 
+2.98.0
+
