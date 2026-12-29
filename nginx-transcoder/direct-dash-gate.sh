@@ -146,11 +146,18 @@ for h in srt-gateway srt-gateway-owner; do
         # channels by number, and a layout forced on them would remix a sender
         # that labels its tracks quad.
         FILL=aresample=async=1:min_hard_comp=0.016:first_pts=0
+        # -scan_all_pmts 0: start as soon as every stream of the program is known,
+        # 0.2 s after the first bytes. The ffmpeg program sets it to 1 for a
+        # transport stream unless told otherwise, and then goes on looking for
+        # more programs for the whole -analyzeduration. The media that waited
+        # meanwhile reached the packager at once, and viewers were 4 s further
+        # behind the sender than DASH_SPD says (OBS over SRT, after a reconnect,
+        # 2026-12-29). The 10 s stay as the limit for a start that is damaged.
         set -f
         case "$SHAPE" in
             4x4)
                 exec ffmpeg -hide_banner -loglevel warning -stats \
-                  -analyzeduration 10M -probesize 20M \
+                  -analyzeduration 10M -probesize 20M -scan_all_pmts 0 \
                   -drop_changed:a 1 -f mpegts -i pipe:0 \
                   -f lavfi -i anullsrc=r=48000:cl=stereo \
                   -filter_complex "[0:a:0]${FILL}[t0];[0:a:1]${FILL}[t1];[0:a:2]${FILL}[t2];[0:a:3]${FILL}[t3];[t0][t1][t2][t3]join=inputs=4:channel_layout=hexadecagonal:map=${JOIN_MAP}[a]" \
@@ -162,7 +169,7 @@ for h in srt-gateway srt-gateway-owner; do
                 ;;
             1x4)
                 exec ffmpeg -hide_banner -loglevel warning -stats \
-                  -analyzeduration 10M -probesize 20M \
+                  -analyzeduration 10M -probesize 20M -scan_all_pmts 0 \
                   -drop_changed:a 1 -f mpegts -i pipe:0 \
                   -f lavfi -i anullsrc=r=48000:cl=stereo \
                   -map 0:v:0 -map 0:a:0 -map 1:a:0 -tag:v "$VTAG" -strict -2 \
