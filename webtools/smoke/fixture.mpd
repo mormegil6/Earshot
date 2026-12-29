@@ -8,7 +8,6 @@
 		</AdaptationSet>
 		<AdaptationSet id="1" contentType="audio" segmentAlignment="true">
 			<Representation id="1" mimeType="audio/mp4" codecs="opus" bandwidth="1536000" audioSamplingRate="48000">
-				<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="16" />
 				<SegmentTemplate timescale="48000" duration="96000" initialization="init-stream$RepresentationID$.m4s" media="chunk-stream$RepresentationID$-$Number%05d$.m4s" startNumber="1" />
 			</Representation>
 		</AdaptationSet>

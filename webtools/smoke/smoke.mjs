@@ -1,7 +1,8 @@
 // Loads the production build in headless Chromium against a mocked Earshot
-// (/stat lists one stream, /dash serves a manifest with 16-channel audio but no
-// segments) and fails if the page throws or does not draw one gain slider per
-// channel. It exists because the unit tests run under Node, where a missing
+// (/stat lists one stream, /dash serves a manifest and the 16-channel Opus
+// track's header but no segments) and fails if the page throws or does not draw
+// one gain slider per channel. Once with a manifest as FFmpeg writes it and once
+// as GPAC does, with a Period per encoder run. It exists because the unit tests run under Node, where a missing
 // browser shim or a bad CommonJS import goes unnoticed and the page is blank.
 import { readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -11,7 +12,8 @@ import { chromium } from "playwright";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const buildDir = join(root, "build");
-const fixture = readFileSync(join(root, "smoke", "fixture.mpd"));
+// size, "dOps", version 0, 16 channels, pre-skip, rate, gain, mapping family 2
+const INIT = Buffer.from("00000013644f7073001001380000bb80000002", "hex");
 const STAT = `<?xml version="1.0" encoding="utf-8" ?><rtmp><server><application><name>live</name><live><stream><name>smoke</name><publishing/></stream><nclients>1</nclients></live></application></server></rtmp>`;
 const TYPES = {
   ".html": "text/html",
@@ -24,6 +26,7 @@ const TYPES = {
   ".ttf": "font/ttf",
 };
 
+let fixture;
 const server = createServer((req, res) => {
   const { pathname } = new URL(req.url, "http://localhost");
   if (pathname === "/stat")
@@ -36,6 +39,8 @@ const server = createServer((req, res) => {
     return res
       .writeHead(200, { "Content-Type": "application/dash+xml" })
       .end(fixture);
+  if (/^\/dash\/(run0002-init-stream1\.mp4|init-stream1\.m4s)$/.test(pathname))
+    return res.writeHead(200, { "Content-Type": "audio/mp4" }).end(INIT);
   if (pathname.startsWith("/webtools/")) {
     const rel = normalize(pathname.slice("/webtools/".length) || "index.html");
     const file = join(buildDir, rel);
@@ -61,36 +66,51 @@ const url = `http://127.0.0.1:${server.address().port}/webtools/`;
 const browser = await chromium.launch({
   args: ["--mute-audio", "--autoplay-policy=no-user-gesture-required"],
 });
-const errors = [];
-let sliders = 0;
-try {
+let failed = false;
+async function check(name) {
+  fixture = readFileSync(join(root, "smoke", name));
+  const errors = [];
+  let sliders = 0;
   const page = await browser.newPage();
-  page.on("pageerror", (err) => errors.push(err.stack || err.message));
-  await page.goto(url);
-  await page
-    .getByText("smoke", { exact: true })
-    .first()
-    .waitFor({ timeout: 15000 });
-  await page
-    .waitForFunction(
-      () => document.querySelectorAll('[role="slider"]').length >= 16,
-      null,
-      { timeout: 15000 }
-    )
-    .catch(() => {});
-  sliders = await page.locator('[role="slider"]').count();
-} catch (err) {
-  errors.push(err.message);
+  try {
+    page.on("pageerror", (err) => errors.push(err.stack || err.message));
+    await page.goto(url);
+    await page
+      .getByText("smoke", { exact: true })
+      .first()
+      .waitFor({ timeout: 15000 });
+    await page
+      .waitForFunction(
+        () => document.querySelectorAll('[role="slider"]').length >= 16,
+        null,
+        { timeout: 15000 }
+      )
+      .catch(() => {});
+    sliders = await page.locator('[role="slider"]').count();
+  } catch (err) {
+    errors.push(err.message);
+  } finally {
+    await page.close();
+  }
+  if (errors.length > 0 || sliders !== 16) {
+    failed = true;
+    console.error(
+      `smoke test FAILED with ${name}: ${sliders} gain sliders (expected 16)`
+    );
+    errors.forEach((e) => console.error(`  page error: ${e}`));
+  } else {
+    console.log(
+      `smoke test passed with ${name}: stream listed, 16 gain sliders, no page errors`
+    );
+  }
+}
+try {
+  await check("fixture.mpd");
+  await check("fixture-gpac.mpd");
 } finally {
   await browser.close();
   server.close();
 }
-
-if (errors.length > 0 || sliders !== 16) {
-  console.error(`smoke test FAILED: ${sliders} gain sliders (expected 16)`);
-  errors.forEach((e) => console.error(`  page error: ${e}`));
+if (failed) {
   process.exit(1);
 }
-console.log(
-  "smoke test passed: stream listed, 16 gain sliders, no page errors"
-);

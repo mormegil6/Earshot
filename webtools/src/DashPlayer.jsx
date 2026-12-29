@@ -11,6 +11,7 @@ import history from "./history";
 import DashSettings from "./DashSettings";
 import DashStreamInfo from "./DashStreamInfo";
 import GainSliderBox from "./GainSliderBox";
+import { fetchProgrammeChannels } from "./opusChannels";
 import { Video, videoPlayer } from "./Video";
 import VideoInfo from "./VideoInfo";
 
@@ -144,18 +145,24 @@ class DashPlayer extends React.Component {
     dashPlayer.updateSettings(settings);
     dashPlayer.initialize(videoPlayer, url, true);
 
-    dashPlayer.on(dashjs.MediaPlayer.events.MANIFEST_LOADED, (event) => {
+    dashPlayer.on(dashjs.MediaPlayer.events.MANIFEST_LOADED, async (event) => {
       const { data } = event;
-      const audioAdaptationSet = data.Period.AdaptationSet_asArray.find(
-        (elem) => elem.contentType === "audio"
+      // the newest Period: GPAC writes one per encoder run
+      const period = data.Period_asArray[data.Period_asArray.length - 1];
+      // GPAC gives the mimeType and no contentType
+      const videoAdaptationSets = period.AdaptationSet_asArray.filter((elem) =>
+        (elem.contentType || elem.mimeType || "").startsWith("video")
       );
-      const videoAdaptationSets = data.Period.AdaptationSet_asArray.filter(
-        (elem) => elem.contentType === "video"
-      );
-      const numChannels = Number(
-        audioAdaptationSet.Representation_asArray[0].AudioChannelConfiguration
-          .value
-      );
+      let numChannels;
+      try {
+        numChannels = await fetchProgrammeChannels(
+          period,
+          new URL(data.url || url, window.location.href).href
+        );
+      } catch (err) {
+        this.setState({ isLoading: false, error: err.message });
+        return;
+      }
       if (isLoading) {
         this.setupStreamInfo();
       }
