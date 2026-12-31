@@ -1,0 +1,67 @@
+GPAC 372ac036e368 (master, 2026-12-17): not submitted yet
+
+The dasher got the start of the presentation wrong for a video that does not
+begin with the audio. On the live route the video played 21 ms early against
+the audio (the manifest said 21 ms, the segments 0).
+
+1. The samples Opus and AAC skip at their start have a negative time. The Period
+   minimum is computed on unsigned values, so the audio became the latest stream
+   instead of the earliest, and the start of the video was taken as the start of
+   the Period.
+2. The first presentation time of the video was added twice to the segment times
+   in the manifest.
+
+Applies on top of patch 03 (gpac/gpac#4205).
+
+The branch's unit tests are left out: they never go into the gpac binary.
+
+Commits on the branch fix/segment-time-offset:
+  bddce285c dasher: do not count the first presentation time twice
+  9b53fd8f9 dasher: do not let skipped samples wrap the period minimum
+diff --git a/src/filters/dasher.c b/src/filters/dasher.c
+index dfaad23a5..76bb88e82 100644
+--- a/src/filters/dasher.c
++++ b/src/filters/dasher.c
+@@ -9238,6 +9238,24 @@ u64 dasher_translate_cts(GF_DashStream *ds, u64 cts)
+ 	return cts;
+ }
+ 
++//presentation time of a CTS once the skip (negative delay) is applied. The samples skipped at the start (audio priming)
++//are before the start of the presentation, which cannot be negative: the stream then starts at 0
++static GFINLINE
++u64 dasher_apply_skip(u64 cts, s64 pts_minus_cts)
++{
++	if (pts_minus_cts >= 0) return cts;
++	return (cts > (u64) -pts_minus_cts) ? (cts + pts_minus_cts) : 0;
++}
++
++//what to add to the times given by dasher_translate_cts to get presentation times. These times do not always start at 0
++//(with a skip they count from the first DTS), so remove what they already hold of the first presentation time
++static GFINLINE
++u64 dasher_get_time_origin(GF_DashStream *ds, u64 first_pts)
++{
++	u64 first_time = dasher_translate_cts(ds, ds->first_cts);
++	return (first_pts > first_time) ? (first_pts - first_time) : 0;
++}
++
+ /* An SCTE section carries 33-bit source PTS in 90 kHz ticks. Unlike an MPD
+  * segment timestamp, this is not yet relative to a representation's CTS
+  * origin. Translate using the SAME function as the media packets. */
+@@ -10698,8 +10716,7 @@ static GF_Err dasher_process(GF_Filter *filter)
+ 			if (ts != GF_FILTER_NO_TS) {
+ 				//only adjust if delay is negative (skip), otherwise (delay) keep min ts as is.
+ 				//Not doing so will set the rep PTO to the delay, canceling the delay ...
+-				if (ds->pts_minus_cts<0)
+-					ts = ts + ds->pts_minus_cts;
++				ts = dasher_apply_skip(ts, ds->pts_minus_cts);
+ 				//a minimum of 0 is a valid one, check the timescale to know if a minimum is set
+ 				if (!min_timescale || gf_timestamp_less(ts, ds->timescale, min_ts, min_timescale)) {
+ 					min_ts = ts;
+@@ -11144,6 +11161,7 @@ static GF_Err dasher_process(GF_Filter *filter)
+ 
+ 				ds->first_cts = cts;
+ 				ds->first_dts = dts;
++				ds->presentation_time_offset = dasher_get_time_origin(ds, ds->presentation_time_offset);
+ 				if (ctx->do_index) {
+ 					ds->rep->segment_list->first_cts_offset = (s32) ((s64) ds->first_cts - (s64) ds->first_dts);
+ 				}
