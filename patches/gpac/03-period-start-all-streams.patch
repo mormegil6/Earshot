@@ -2,22 +2,32 @@ GPAC 372ac036e368 (master, 2026-12-17): gpac/gpac#4205, the fix for #4204
 
 Reading a fragmented MP4 from a pipe, the dasher takes the Period start from
 the video before the audio has arrived, so the video plays 2 frames (66.7 ms)
-early against the audio.
+early against the audio. The wait for the audio ends after 10 s, with a warning,
+so a stream that is declared and never sent cannot hold the session.
 
 The branch's unit tests are left out: they build only with `make unit_tests`,
 never into the gpac binary. Delete this file when GPAC merges the change and
 GPAC_COMMIT moves past it.
 
 Commits on the branch fix/live-period-min-cts:
+  4bed5c8ad dasher: limit the wait for a packet on every stream to 10s
   880407077 dasher: do not wait for the period start packets in dynlast mode
   249702c59 dasher: keep a zero period minimum, do not wait on a blocking packet
   d1858b614 dasher: do not wait for sparse streams before taking the period start
   09daa49e1 dasher: wait for a packet on every stream before taking the period's minimum timestamp
 diff --git a/src/filters/dasher.c b/src/filters/dasher.c
-index 8940142..92d0d37 100644
 --- a/src/filters/dasher.c
 +++ b/src/filters/dasher.c
-@@ -10692,14 +10692,23 @@ static GF_Err dasher_process(GF_Filter *filter)
+@@ -352,6 +352,8 @@
+ 	u32 index_max_seg_dur;
+ 	u64 index_media_duration;
+ 	GF_Fraction64 min_cts_period;
++	//clock at which we started waiting for a packet on every stream to compute min_cts_period, 0 if not waiting
++	u32 min_cts_wait_start;
+ 
+ 	u32 from_index;
+ 	u32 def_template;
+@@ -10676,14 +10678,23 @@
  	if (!ctx->min_cts_period.den) {
  		u64 min_ts=0, min_timescale = 0;
  		u32 num_ready=0, num_blocked=0;
@@ -42,7 +52,7 @@ index 8940142..92d0d37 100644
  
  			u64 ts = gf_filter_pck_get_cts(pck);
  			if (ts != GF_FILTER_NO_TS) {
-@@ -10707,7 +10716,8 @@ static GF_Err dasher_process(GF_Filter *filter)
+@@ -10691,7 +10702,8 @@
  				//Not doing so will set the rep PTO to the delay, canceling the delay ...
  				if (ds->pts_minus_cts<0)
  					ts = ts + ds->pts_minus_cts;
@@ -52,13 +62,29 @@ index 8940142..92d0d37 100644
  					min_ts = ts;
  					min_timescale = ds->timescale;
  				}
-@@ -10715,6 +10725,9 @@ static GF_Err dasher_process(GF_Filter *filter)
+@@ -10699,11 +10711,25 @@
  			num_ready++;
  			if (gf_filter_pid_would_block(ds->ipid)) num_blocked++;
  		}
 +		//wait unless a packet we hold blocks its source, which may then never deliver the missing ones,
 +		//or the session is being closed (dynlast marks the streams done without using their packets)
-+		if (wait_pck && !blocking_ref && (ctx->dmode != GF_MPD_TYPE_DYNAMIC_LAST)) return GF_OK;
++		if (wait_pck && !blocking_ref && (ctx->dmode != GF_MPD_TYPE_DYNAMIC_LAST)) {
++			if (!ctx->min_cts_wait_start) ctx->min_cts_wait_start = MAX(gf_sys_clock(), 1);
++			//same limit as the MP4 muxer: a stream may be declared and never sent, or its source blocked by the packets we hold
++			if (gf_sys_clock() - ctx->min_cts_wait_start <= 10000) {
++				//the packets we hold stay pending: without a delay we would be called again at once until the missing one arrives
++				//(the scheduler counts in ms and runs a task due in less than 1 ms at once)
++				gf_filter_ask_rt_reschedule(filter, 10000);
++				return GF_OK;
++			}
++			GF_LOG(GF_LOG_WARNING, GF_LOG_DASH, ("[Dasher] No packet on one or more streams after 10s, computing period start without them\n"));
++		}
  		if (count) {
  			if (num_ready < num_blocked) return GF_OK;
  		}
+ 		ctx->min_cts_period.num = min_ts;
+ 		ctx->min_cts_period.den = min_timescale;
++		ctx->min_cts_wait_start = 0;
+ 
+ 		if (ctx->force_period_switch)
+ 			count = gf_list_count(ctx->current_period->streams);

@@ -1,4 +1,4 @@
-GPAC 372ac036e368 (master, 2026-12-17): not submitted yet
+GPAC 372ac036e368 (master, 2026-12-17): part of gpac/gpac#4205 since 2026-12-31
 
 The dasher got the start of the presentation wrong for a video that does not
 begin with the audio. On the live route the video played 21 ms early against
@@ -11,12 +11,13 @@ the audio (the manifest said 21 ms, the segments 0).
 2. The first presentation time of the video was added twice to the segment times
    in the manifest.
 
-Applies on top of patch 03 (gpac/gpac#4205).
+Applies on top of patch 03, the rest of that pull request. Delete both when GPAC
+merges it and GPAC_COMMIT moves past it.
 
 The branch's unit tests are left out: they never go into the gpac binary.
 
-Commits on the branch fix/segment-time-offset:
-  bddce285c dasher: do not count the first presentation time twice
+Commits on the branch fix/live-period-min-cts:
+  c359df639 dasher: do not count the first presentation time twice
   9b53fd8f9 dasher: do not let skipped samples wrap the period minimum
 diff --git a/src/filters/dasher.c b/src/filters/dasher.c
 index dfaad23a5..76bb88e82 100644
