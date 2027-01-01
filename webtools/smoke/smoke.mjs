@@ -2,7 +2,8 @@
 // (/stat lists one stream, /dash serves a manifest and the 16-channel Opus
 // track's header but no segments) and fails if the page throws or does not draw
 // one gain slider per channel. Once with a manifest as FFmpeg writes it and once
-// as GPAC does, with a Period per encoder run. It exists because the unit tests run under Node, where a missing
+// as GPAC does, with a Period per encoder run. Then a page opened on a stream
+// that has ended. It exists because the unit tests run under Node, where a missing
 // browser shim or a bad CommonJS import goes unnoticed and the page is blank.
 import { readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -104,9 +105,35 @@ async function check(name) {
     );
   }
 }
+// A page opened just after the end of a show: the manifest is static then and has
+// neither a start time nor an update period.
+async function checkEnded() {
+  fixture = readFileSync(join(root, "smoke", "fixture-ended.mpd"));
+  const errors = [];
+  const page = await browser.newPage();
+  page.on("pageerror", (err) => errors.push(err.stack || err.message));
+  try {
+    await page.goto(url);
+    await page
+      .getByText("The stream has ended", { exact: true })
+      .waitFor({ timeout: 15000 });
+  } catch (err) {
+    errors.push(err.message);
+  } finally {
+    await page.close();
+  }
+  if (errors.length > 0) {
+    failed = true;
+    console.error("smoke test FAILED with fixture-ended.mpd");
+    errors.forEach((e) => console.error(`  page error: ${e}`));
+  } else {
+    console.log("smoke test passed with fixture-ended.mpd: no page errors");
+  }
+}
 try {
   await check("fixture.mpd");
   await check("fixture-gpac.mpd");
+  await checkEnded();
 } finally {
   await browser.close();
   server.close();

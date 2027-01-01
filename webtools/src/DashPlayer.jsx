@@ -16,6 +16,9 @@ import { Video, videoPlayer } from "./Video";
 import VideoInfo from "./VideoInfo";
 
 const POLLING_INTERVAL = 1000;
+const SHOW_CHECK_INTERVAL = 4000;
+const WARMING_UP =
+  "Waiting for the stream to warm up (this may take up to a minute)...";
 const STABLE_BUFFER_TIME = 20;
 const BUFFER_TIME_AT_TOP_QUALITY = 20;
 
@@ -51,6 +54,7 @@ const DEFAULT_STATE = {
   audioBitRate: null,
   availabilityStartTime: null,
   dashProfiles: null,
+  ended: false,
   liveLatency: null,
   minUpdatePeriod: null,
   numChannels: null,
@@ -68,6 +72,7 @@ class DashPlayer extends React.Component {
   componentDidMount() {
     const { streamUrl } = this.props;
     this.load(streamUrl);
+    this.showTimer = setInterval(() => this.checkShow(), SHOW_CHECK_INTERVAL);
   }
 
   componentDidUpdate(prevProps) {
@@ -76,6 +81,10 @@ class DashPlayer extends React.Component {
       videoPlayer.muted = true;
       this.resetStateAndLoadUrl(streamUrl);
     }
+  }
+
+  componentWillUnmount() {
+    clearInterval(this.showTimer);
   }
 
   getCurrentSettings() {
@@ -125,6 +134,37 @@ class DashPlayer extends React.Component {
     }, POLLING_INTERVAL);
   }
 
+  // The next show is written to the address of the last one. dash.js stops
+  // asking for a manifest once it is static and does not report that change, so
+  // the page looks itself: a static manifest ends the show, and another start
+  // time is a new one.
+  async checkShow() {
+    const { streamUrl } = this.props;
+    let mpd;
+    try {
+      const response = await fetch(streamUrl, { cache: "no-store" });
+      mpd = new DOMParser().parseFromString(
+        await response.text(),
+        "application/xml"
+      ).documentElement;
+    } catch (err) {
+      return; // no answer: the next check asks again
+    }
+    const { streamUrl: urlNow } = this.props;
+    if (streamUrl !== urlNow || this.showStart === undefined) {
+      return;
+    }
+    const type = mpd.getAttribute("type");
+    const start = Date.parse(mpd.getAttribute("availabilityStartTime"));
+    if (type === "static") {
+      this.showStart = null;
+      this.setState({ ended: true });
+    } else if (type === "dynamic" && start !== this.showStart) {
+      this.setState({ error: null });
+      this.load(streamUrl);
+    }
+  }
+
   resetStateAndLoadUrl(streamUrl) {
     this.setState(DEFAULT_STATE, () => {
       this.load(streamUrl);
@@ -134,6 +174,7 @@ class DashPlayer extends React.Component {
   load(url) {
     let { dashPlayer } = this.state;
     const { isLoading } = this.state;
+    this.showStart = undefined; // until the manifest is loaded
     if (dashPlayer) {
       // if stream is being updated, just update the URL
       dashPlayer.attachSource(url);
@@ -149,6 +190,12 @@ class DashPlayer extends React.Component {
     let channelsError = null;
     dashPlayer.on(dashjs.MediaPlayer.events.MANIFEST_LOADED, async (event) => {
       const { data } = event;
+      if (this.showStart === undefined) {
+        // null: the manifest of a show that has ended has no start time
+        this.showStart = data.availabilityStartTime
+          ? data.availabilityStartTime.getTime()
+          : null;
+      }
       // the newest Period: GPAC writes one per encoder run
       const period = data.Period_asArray[data.Period_asArray.length - 1];
       // GPAC gives the mimeType and no contentType
@@ -176,6 +223,7 @@ class DashPlayer extends React.Component {
       this.setState(({ error }) => ({
         availabilityStartTime: data.availabilityStartTime,
         dashProfiles: data.profiles,
+        ended: data.type === "static",
         // only the error of a channel count that is known now goes away
         error: readNow && error === readNow ? null : error,
         isLoading: false,
@@ -186,20 +234,27 @@ class DashPlayer extends React.Component {
         videoAdaptationSets,
       }));
     });
-    dashPlayer.on(dashjs.MediaPlayer.events.ERROR, (error) => {
-      let errorMessage = error.error.message;
+    dashPlayer.on(dashjs.MediaPlayer.events.ERROR, ({ error }) => {
+      let errorMessage = error.message;
       if (
-        error.error.code ===
-        dashjs.MediaPlayer.errors.DATA_UPDATE_FAILED_ERROR_CODE
+        error.code === dashjs.MediaPlayer.errors.DATA_UPDATE_FAILED_ERROR_CODE
       ) {
-        // these errors may happen in the first few seconds of stream loading
-        // could be a bug
-        errorMessage += "...try refreshing in 30 seconds.";
+        // The manifest does not list enough segments yet, as in the first
+        // seconds of a show. dash.js tries again with the next manifest.
+        if (!videoPlayer.paused && videoPlayer.readyState > 2) {
+          return;
+        }
+        errorMessage = WARMING_UP;
       }
       this.setState({
         isLoading: false,
         error: errorMessage,
       });
+    });
+    dashPlayer.on(dashjs.MediaPlayer.events.PLAYBACK_PLAYING, () => {
+      this.setState(({ error }) => ({
+        error: error === WARMING_UP ? null : error,
+      }));
     });
 
     this.setState({
@@ -275,6 +330,7 @@ class DashPlayer extends React.Component {
         audioBufferLevel,
         availabilityStartTime,
         dashProfiles,
+        ended,
         liveLatency,
         minUpdatePeriod,
         numChannels,
@@ -301,6 +357,7 @@ class DashPlayer extends React.Component {
               audioBufferLevel={audioBufferLevel}
               availabilityStartTime={availabilityStartTime}
               dashProfiles={dashProfiles}
+              ended={ended}
               liveLatency={liveLatency}
               minUpdatePeriod={minUpdatePeriod}
               numChannels={numChannels}

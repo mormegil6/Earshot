@@ -47,7 +47,7 @@ const SERVER_INFO_TRANSFORM = {
   bytesOut: bytesToText,
 };
 
-const DEFAULT_STAT_REFRESH_PERIOD = 4; // seconds
+const STAT_REFRESH_PERIOD = 4; // seconds, with a stream or without one
 
 export default class Webtools extends React.Component {
   static loadStat(self) {
@@ -60,17 +60,13 @@ export default class Webtools extends React.Component {
         const serverInfo = Webtools.extractServerInfo(result);
         const liveInfo = result.rtmp.server[0].application[0].live[0];
         serverInfo.nclients = liveInfo.nclients;
-        const stateUpdate = {
-          serverInfo,
-          statRetryTimer: self.state.statRetryTimer * 2,
-        };
+        const stateUpdate = { serverInfo };
         if (liveInfo.stream) {
           const streamNames = liveInfo.stream.map((stream) => stream.name[0]);
           stateUpdate.streamNames = streamNames;
           if (self.state.selectedStream === null) {
             [stateUpdate.selectedStream] = streamNames;
           }
-          stateUpdate.statRetryTimer = DEFAULT_STAT_REFRESH_PERIOD;
           stateUpdate.directStream = false;
           Webtools.applyStatUpdate(self, stateUpdate);
           return;
@@ -86,7 +82,7 @@ export default class Webtools extends React.Component {
       .catch(() => {
         setTimeout(() => {
           Webtools.loadStat(self);
-        }, self.state.statRetryTimer * 1000);
+        }, STAT_REFRESH_PERIOD * 1000);
       });
   }
 
@@ -110,7 +106,6 @@ export default class Webtools extends React.Component {
             ...stateUpdate,
             streamNames: [dashName],
             directStream: true,
-            statRetryTimer: DEFAULT_STAT_REFRESH_PERIOD,
           };
           if (self.state.selectedStream === null) {
             freshStateUpdate.selectedStream = dashName;
@@ -129,7 +124,7 @@ export default class Webtools extends React.Component {
     self.setState(stateUpdate);
     setTimeout(() => {
       Webtools.loadStat(self);
-    }, stateUpdate.statRetryTimer * 1000);
+    }, STAT_REFRESH_PERIOD * 1000);
   }
 
   static extractServerInfo(statResponse) {
@@ -155,7 +150,6 @@ export default class Webtools extends React.Component {
       streamNames: null,
       selectedStream: null,
       serverInfo: null,
-      statRetryTimer: 1,
     };
   }
 
@@ -163,7 +157,7 @@ export default class Webtools extends React.Component {
     // Order matters: /nginxInfo carries the manifest name the direct-stream
     // probe needs, and the two used to race. When stat answered first on a
     // direct stream, dashName was still null, the probe bailed, and discovery
-    // waited out a whole doubled retry - the 1-2 s of extra "Searching for
+    // waited out a whole retry - the 1-2 s of extra "Searching for
     // streams" the operator saw on 2026-08-09. Chain instead, and start the
     // stat loop even if /nginxInfo fails (RTMP discovery still works).
     this.loadEarshotInfo().finally(() => Webtools.loadStat(this));
@@ -228,14 +222,13 @@ export default class Webtools extends React.Component {
     return <>{rows}</>;
   }
 
-  renderSearchingForStreams() {
-    const { statRetryTimer } = this.state;
+  static renderSearchingForStreams() {
     return (
       <div className="SearchingOrLoadingStreamsContainer">
         <div className="SearchingOrLoadingStreamsText">
           Searching for streams...
           <br />
-          (Retrying after {statRetryTimer} Seconds)
+          (Retrying after {STAT_REFRESH_PERIOD} Seconds)
         </div>
       </div>
     );
@@ -290,7 +283,7 @@ export default class Webtools extends React.Component {
             </Table>
           </div>
         </div>
-        {!streamNames && this.renderSearchingForStreams()}
+        {!streamNames && Webtools.renderSearchingForStreams()}
         {selectedStream && (
           <div className="DashPlayerContainer">
             <DashPlayer

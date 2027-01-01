@@ -21,6 +21,7 @@ function DashStreamInfo(props) {
     audioBufferLevel,
     availabilityStartTime,
     dashProfiles,
+    ended,
     liveLatency,
     minUpdatePeriod,
     numChannels,
@@ -50,7 +51,9 @@ function DashStreamInfo(props) {
           <TableRow>
             <StreamInfoCell>Live Latency</StreamInfoCell>
             <StreamInfoCell>
-              {liveLatency ? `${liveLatency} secs` : "Calculating..."}
+              {ended && "The stream has ended"}
+              {!ended &&
+                (liveLatency ? `${liveLatency} secs` : "Calculating...")}
             </StreamInfoCell>
           </TableRow>
           <TableRow>
@@ -69,11 +72,15 @@ function DashStreamInfo(props) {
           </TableRow>
           <TableRow>
             <StreamInfoCell>Stream Started On</StreamInfoCell>
-            <StreamInfoCell>{availabilityStartTime.toString()}</StreamInfoCell>
+            <StreamInfoCell>
+              {availabilityStartTime ? availabilityStartTime.toString() : "-"}
+            </StreamInfoCell>
           </TableRow>
           <TableRow>
             <StreamInfoCell>Minimum Update Period</StreamInfoCell>
-            <StreamInfoCell>{minUpdatePeriod} Seconds</StreamInfoCell>
+            <StreamInfoCell>
+              {minUpdatePeriod ? `${minUpdatePeriod} Seconds` : "-"}
+            </StreamInfoCell>
           </TableRow>
           <TableRow>
             <StreamInfoCell>Num Audio Channels</StreamInfoCell>
@@ -98,10 +105,11 @@ function DashStreamInfo(props) {
 DashStreamInfo.propTypes = {
   audioBitRate: PropTypes.number,
   audioBufferLevel: PropTypes.number,
-  availabilityStartTime: PropTypes.instanceOf(Date).isRequired,
+  availabilityStartTime: PropTypes.instanceOf(Date),
   dashProfiles: PropTypes.string.isRequired,
+  ended: PropTypes.bool.isRequired,
   liveLatency: PropTypes.number.isRequired,
-  minUpdatePeriod: PropTypes.number.isRequired,
+  minUpdatePeriod: PropTypes.number,
   numChannels: PropTypes.number.isRequired,
   streamName: PropTypes.string.isRequired,
   streamUrl: PropTypes.string.isRequired,
@@ -113,6 +121,9 @@ DashStreamInfo.propTypes = {
 DashStreamInfo.defaultProps = {
   audioBitRate: null,
   audioBufferLevel: null,
+  // the manifest of a stream that has ended has neither
+  availabilityStartTime: null,
+  minUpdatePeriod: null,
 };
 
 export default DashStreamInfo;
