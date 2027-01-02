@@ -85,6 +85,7 @@ class DashPlayer extends React.Component {
 
   componentWillUnmount() {
     clearInterval(this.showTimer);
+    clearInterval(this.infoTimer);
   }
 
   getCurrentSettings() {
@@ -96,10 +97,8 @@ class DashPlayer extends React.Component {
     return settings;
   }
 
-  setupStreamInfo() {
-    const { dashPlayer } = this.state;
-
-    setInterval(() => {
+  setupStreamInfo(dashPlayer) {
+    this.infoTimer = setInterval(() => {
       const activeStream = dashPlayer.getActiveStream();
       if (!activeStream) {
         return;
@@ -173,7 +172,6 @@ class DashPlayer extends React.Component {
 
   load(url) {
     let { dashPlayer } = this.state;
-    const { isLoading } = this.state;
     this.showStart = undefined; // until the manifest is loaded
     if (dashPlayer) {
       // if stream is being updated, just update the URL
@@ -215,9 +213,6 @@ class DashPlayer extends React.Component {
         this.setState({ isLoading: false, error: channelsError });
         return;
       }
-      if (isLoading) {
-        this.setupStreamInfo();
-      }
       const readNow = channelsError;
       channelsError = null;
       this.setState(({ error }) => ({
@@ -257,6 +252,7 @@ class DashPlayer extends React.Component {
       }));
     });
 
+    this.setupStreamInfo(dashPlayer);
     this.setState({
       dashPlayer,
     });
@@ -308,11 +304,13 @@ class DashPlayer extends React.Component {
   }
 
   render() {
-    const { error, isLoading } = this.state;
+    const { error, isLoading, numChannels } = this.state;
     const { streamName, streamUrl } = this.props;
 
     let body;
-    if (isLoading) {
+    // the sliders need the channel count, which can still be missing after an
+    // error that is over
+    if (isLoading || (!error && numChannels === null)) {
       body = (
         <div className="SearchingOrLoadingStreamsContainer">
           <div className="SearchingOrLoadingStreamsText">
@@ -333,7 +331,6 @@ class DashPlayer extends React.Component {
         ended,
         liveLatency,
         minUpdatePeriod,
-        numChannels,
         suggestedPresentationDelay,
       } = this.state;
 
