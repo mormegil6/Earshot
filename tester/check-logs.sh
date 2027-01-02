@@ -7,8 +7,9 @@ set -euo pipefail
 logs=$(mktemp -d)
 failing=""
 cleanup() {
-  if [ -n "$failing" ]; then docker rm -f "$failing" > /dev/null; fi
+  # the copied logs first: they may hold a token
   rm -rf "$logs"
+  if [ -n "$failing" ]; then docker rm -f "$failing" > /dev/null; fi
 }
 trap cleanup EXIT
 
@@ -26,8 +27,16 @@ expect() {
   fi
 }
 
-# 1. The tester's own publishes. It sends one with the token "thisWillFail".
-collect_logs "$(docker compose ps -aq nginx-rtmp)" tester
+# 1. The tester's own publishes: some with the right token, and one with the
+# token "thisWillFail".
+tested=$(docker compose ps -aq nginx-rtmp)
+token=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$tested" | sed -n 's/^RTMP_AUTH_TOKEN=//p')
+if [ -z "$token" ]; then
+  echo "Set RTMP_AUTH_TOKEN: without it no publish sends a right token"
+  exit 1
+fi
+collect_logs "$tested" tester
+expect tester.log 201 "right token"
 expect tester.log 401 "wrong token"
 
 # 2. The callbacks that nginx itself fails. Nothing listens at this
@@ -41,13 +50,22 @@ done
 docker exec "$failing" sh -c 'for i in 1 2 3 4 5 6 7 8; do
   wget -q -O /dev/null "http://127.0.0.1:80/route_to_auth?name=stream1&addr=192.0.2.1&token=thisWillFail" 2> /dev/null
 done; true'
+
+# 3. An authentication service that redirects the publish to another server,
+# with a token in the address.
+docker exec -d "$failing" sh -c 'while true; do
+  printf "HTTP/1.1 302 Found\r\nLocation: rtmp://127.0.0.1:1936/live/copy?token=thisWillFail\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" | nc -l -p 9
+done'
+docker exec "$failing" timeout 20 ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=25 -t 2 \
+  -c:v libx264 -g 25 -f flv "rtmp://127.0.0.1:1935/live/stream2?token=thisWillFail" || true
 sleep 1
 collect_logs "$failing" failing
 expect failing.log 502 "authentication service does not answer"
 expect failing.log 401 "refused by limit_req"
+expect failing.log 302 "redirect to another server"
 
 found=0
-grep -rn thisWillFail "$logs" || found=$?
+grep -rnF -e thisWillFail -e "$token" "$logs" || found=$?
 case $found in
   0) echo "A publish token reached the logs"; exit 1 ;;
   1) echo "No publish token in the logs" ;;
