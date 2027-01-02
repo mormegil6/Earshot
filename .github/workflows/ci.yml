@@ -32,10 +32,13 @@ jobs:
         run: git lfs pull
 
       - name: Setup environment
-        run: echo -e "RTMP_AUTH_TOKEN=\nSSL_ENABLED=false\nDOMAIN=example.org\nEMAIL=test@example.org\nRENEW_INTERVAL=1h" > .env
+        run: echo -e "RTMP_AUTH_TOKEN=thisWillPass\nSSL_ENABLED=false\nDOMAIN=example.org\nEMAIL=test@example.org\nRENEW_INTERVAL=1h" > .env
 
       - name: Build and Test
         run: docker compose up --exit-code-from rtmp-tester
+
+      - name: No publish token in the logs
+        run: ./tester/check-logs.sh
 
       # The transcoder's ffmpeg writes its stderr to a file inside the
       # container, so a failed run says only that the manifest is missing and
