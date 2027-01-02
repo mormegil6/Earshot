@@ -53,11 +53,12 @@ expect() {
 }
 
 # 1. The tester's own publishes: some with the right token, and one with the
-# token "thisWillFail".
+# token "thisWillFail". The right one must be the test token of the workflows:
+# it is used in commands below, where a real token could be seen.
 tested=$(docker compose ps -aq nginx-rtmp)
 token=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$tested" | sed -n 's/^RTMP_AUTH_TOKEN=//p')
-if [ -z "$token" ]; then
-  echo "Set RTMP_AUTH_TOKEN: without it no publish sends a right token"
+if [ "$token" != thisWillPass ]; then
+  echo "Run the tester with RTMP_AUTH_TOKEN=thisWillPass for this check"
   exit 1
 fi
 collect_logs "$tested" tester
