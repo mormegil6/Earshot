@@ -31,8 +31,10 @@ jobs:
       - name: Git LFS Pull
         run: git lfs pull
 
+      # Port 0 lets Docker pick free ports on the runner. Nothing connects to them:
+      # the tester reaches the server on the compose network.
       - name: Setup environment
-        run: echo -e "RTMP_AUTH_TOKEN=thisWillPass\nSSL_ENABLED=false\nDOMAIN=example.org\nEMAIL=test@example.org\nRENEW_INTERVAL=1h" > .env
+        run: echo -e "RTMP_AUTH_TOKEN=thisWillPass\nSSL_ENABLED=false\nDOMAIN=example.org\nEMAIL=test@example.org\nRENEW_INTERVAL=1h\nRTMP_PORT=0\nHTTP_PORT=0\nHTTPS_PORT=0" > .env
 
       - name: Build and Test
         run: docker compose up --exit-code-from rtmp-tester
