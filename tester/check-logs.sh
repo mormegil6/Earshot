@@ -5,11 +5,11 @@
 set -euo pipefail
 
 logs=$(mktemp -d)
-failing=""
+containers=""
 cleanup() {
   # the copied logs first: they may hold a token
   rm -rf "$logs"
-  if [ -n "$failing" ]; then docker rm -f "$failing" > /dev/null; fi
+  for container in $containers; do docker rm -f "$container" > /dev/null; done
 }
 trap cleanup EXIT
 
@@ -17,6 +17,30 @@ trap cleanup EXIT
 collect_logs() {
   docker logs "$1" > "$logs/$2.log" 2>&1
   docker cp "$1:/usr/local/nginx/logs" "$logs/$2-files" > /dev/null
+}
+
+wait_for_nginx() {
+  for _ in $(seq 60); do
+    if docker exec "$1" wget -q -O /dev/null http://127.0.0.1:80/ 2> /dev/null; then return; fi
+    sleep 1
+  done
+  echo "nginx-rtmp did not start"
+  exit 1
+}
+
+# redirect_to <address>: the next publish callback gets a redirect to it
+redirect_to() {
+  docker exec -d -e address="$1" "$failing" sh -c 'printf "HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" "$address" | nc -l -p 9'
+  if ! docker exec "$failing" timeout 20 sh -c 'until netstat -ltn | grep -q ":9 "; do sleep 0.2; done'; then
+    echo "The test authentication service did not start"
+    exit 1
+  fi
+}
+
+# publish <stream name> <seconds>
+publish() {
+  docker exec "$failing" timeout 60 ffmpeg -v error -re -f lavfi -i testsrc2=size=320x180:rate=25 -t "$2" \
+    -c:v libx264 -g 25 -f flv "rtmp://127.0.0.1:1935/live/$1?token=thisWillFail" || true
 }
 
 # expect <file> <status> <what it means>
@@ -43,26 +67,39 @@ expect tester.log 401 "wrong token"
 # authentication URL, and the last requests come faster than limit_req allows
 # for one sender (addr, which nginx-rtmp adds to the callback).
 failing=$(docker compose run -d -e RTMP_AUTH_URL=http://127.0.0.1:9/auth nginx-rtmp)
-for _ in $(seq 60); do
-  if docker exec "$failing" wget -q -O /dev/null http://127.0.0.1:80/ 2> /dev/null; then break; fi
-  sleep 1
-done
+containers="$failing"
+wait_for_nginx "$failing"
 docker exec "$failing" sh -c 'for i in 1 2 3 4 5 6 7 8; do
   wget -q -O /dev/null "http://127.0.0.1:80/route_to_auth?name=stream1&addr=192.0.2.1&token=thisWillFail" 2> /dev/null
 done; true'
 
 # 3. An authentication service that redirects the publish to another server,
-# with a token in the address.
-docker exec -d "$failing" sh -c 'while true; do
-  printf "HTTP/1.1 302 Found\r\nLocation: rtmp://127.0.0.1:1936/live/copy?token=thisWillFail\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" | nc -l -p 9
-done'
-if ! docker exec "$failing" timeout 20 sh -c 'until netstat -ltn | grep -q ":9 "; do sleep 0.2; done'; then
-  echo "The test authentication service did not start"
+# with a token in the address. First nothing listens there. Then it is a second
+# nginx-rtmp, which must get the application, the stream name and the token.
+redirect_to "rtmp://127.0.0.1:1936/live/copy?token=thisWillFail"
+publish stream2 2
+
+receiver=$(docker compose run -d nginx-rtmp)
+containers="$containers $receiver"
+wait_for_nginx "$receiver"
+redirect_to "rtmp://$(docker exec "$receiver" hostname -i):1935/live/copy?token=$token"
+publish stream3 10 &
+received=no
+for _ in $(seq 20); do
+  stat=$(docker exec "$receiver" wget -q -O - http://127.0.0.1:80/stat | tr -d '\r\n')
+  case $stat in
+    *'<name>live</name><live><stream><name>copy</name>'*) received=yes; break ;;
+  esac
+  sleep 0.5
+done
+wait
+collect_logs "$receiver" receiver
+if [ "$received" = no ]; then
+  echo "The redirected stream did not reach the other server"
   exit 1
 fi
-docker exec "$failing" timeout 20 ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=25 -t 2 \
-  -c:v libx264 -g 25 -f flv "rtmp://127.0.0.1:1935/live/stream2?token=thisWillFail" || true
-sleep 1
+expect receiver.log 201 "the token from the redirect"
+
 collect_logs "$failing" failing
 expect failing.log 502 "authentication service does not answer"
 expect failing.log 401 "refused by limit_req"
