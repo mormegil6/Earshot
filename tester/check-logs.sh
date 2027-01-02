@@ -1,6 +1,7 @@
 #!/bin/bash
 # Checks that no publish token is in the logs of nginx-rtmp: not in the
-# container log, and not in a log file inside the container. Run it from the
+# container log, and not in a log file inside the container. It also checks that
+# the address of a redirect is on /stat without its token. Run it from the
 # repository root after the tester has finished (docker compose up).
 set -euo pipefail
 
@@ -75,14 +76,16 @@ done; true'
 
 # 3. An authentication service that redirects the publish to another server,
 # with a token in the address. First nothing listens there. Then it is a second
-# nginx-rtmp, which must get the application, the stream name and the token.
+# nginx-rtmp, which must get the application, the stream name and the token. It
+# always uses the built-in authentication, which answers 201 to this token only.
 redirect_to "rtmp://127.0.0.1:1936/live/copy?token=thisWillFail"
 publish stream2 2
 
-receiver=$(docker compose run -d nginx-rtmp)
+receiver=$(docker compose run -d -e RTMP_AUTH_URL=http://127.0.0.1:80/auth -e RTMP_AUTH_TOKEN="$token" nginx-rtmp)
 containers="$containers $receiver"
 wait_for_nginx "$receiver"
-redirect_to "rtmp://$(docker exec "$receiver" hostname -i):1935/live/copy?token=$token"
+receiver_ip=$(docker exec "$receiver" hostname -i)
+redirect_to "rtmp://$receiver_ip:1935/live/copy?token=$token"
 publish stream3 10 &
 received=no
 for _ in $(seq 20); do
@@ -92,6 +95,9 @@ for _ in $(seq 20); do
   esac
   sleep 0.5
 done
+# The sender shows the address of the other server on its own /stat. This copy
+# is searched for the tokens below, together with the logs.
+docker exec "$failing" wget -q -O - http://127.0.0.1:80/stat > "$logs/failing-stat.xml"
 wait
 collect_logs "$receiver" receiver
 if [ "$received" = no ]; then
@@ -99,6 +105,10 @@ if [ "$received" = no ]; then
   exit 1
 fi
 expect receiver.log 201 "the token from the redirect"
+if ! grep -qF "<address>$receiver_ip:1935</address>" "$logs/failing-stat.xml"; then
+  echo "The address of the other server is not on /stat"
+  exit 1
+fi
 
 collect_logs "$failing" failing
 expect failing.log 502 "authentication service does not answer"
@@ -115,7 +125,7 @@ fi
 found=0
 grep -rlF -e thisWillFail -e "$token" "$logs" || found=$?
 case $found in
-  0) echo "A publish token reached the logs"; exit 1 ;;
-  1) echo "No publish token in the logs" ;;
+  0) echo "A publish token reached the files above"; exit 1 ;;
+  1) echo "No publish token in the logs or on /stat" ;;
   *) echo "The logs could not be searched"; exit 1 ;;
 esac
