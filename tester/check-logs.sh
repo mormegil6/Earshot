@@ -56,6 +56,10 @@ done; true'
 docker exec -d "$failing" sh -c 'while true; do
   printf "HTTP/1.1 302 Found\r\nLocation: rtmp://127.0.0.1:1936/live/copy?token=thisWillFail\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" | nc -l -p 9
 done'
+if ! docker exec "$failing" timeout 20 sh -c 'until netstat -ltn | grep -q ":9 "; do sleep 0.2; done'; then
+  echo "The test authentication service did not start"
+  exit 1
+fi
 docker exec "$failing" timeout 20 ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=25 -t 2 \
   -c:v libx264 -g 25 -f flv "rtmp://127.0.0.1:1935/live/stream2?token=thisWillFail" || true
 sleep 1
@@ -63,9 +67,16 @@ collect_logs "$failing" failing
 expect failing.log 502 "authentication service does not answer"
 expect failing.log 401 "refused by limit_req"
 expect failing.log 302 "redirect to another server"
+# The 302 above is nginx's line. This one is nginx-rtmp's, when it follows the
+# redirect.
+if ! grep -q "notify: push 'stream2' to '127.0.0.1:1936" "$logs/failing.log"; then
+  echo "nginx-rtmp did not follow the redirect"
+  exit 1
+fi
 
+# Only the names of the files: a matching line would print the token here.
 found=0
-grep -rnF -e thisWillFail -e "$token" "$logs" || found=$?
+grep -rlF -e thisWillFail -e "$token" "$logs" || found=$?
 case $found in
   0) echo "A publish token reached the logs"; exit 1 ;;
   1) echo "No publish token in the logs" ;;

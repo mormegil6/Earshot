@@ -172,13 +172,13 @@ RUN cd /tmp && \
   echo "${NGINX_RTMP_SHA256}  v${NGINX_RTMP_VERSION}.tar.gz" | sha256sum -c - && \
   tar zxf v${NGINX_RTMP_VERSION}.tar.gz && rm v${NGINX_RTMP_VERSION}.tar.gz
 
-# When an authentication service answers on_publish with a redirect to another
-# RTMP server, the module logs the whole address at error level, with any token
-# in it. Leave the address out of that message. The grep stops the build if a
-# new version of the module has changed the line.
+# When an authentication service answers a callback with a redirect to another
+# RTMP server, the module writes the whole address to the log and to /stat, with
+# any token in it. The patch leaves only the host and the port there. Where the
+# stream goes does not change.
+COPY patches/nginx-rtmp-module/redirect-address.patch /tmp/
 RUN cd /tmp/nginx-rtmp-module-${NGINX_RTMP_VERSION} && \
-  sed -i "s/\"notify: push '%s' to '%\*s'\", v->name, rc, name);/\"notify: push '%s' to the address in the redirect\", v->name);/" ngx_rtmp_notify_module.c && \
-  grep -q "to the address in the redirect" ngx_rtmp_notify_module.c
+  patch -p1 < /tmp/redirect-address.patch
 
 # Compile nginx with nginx-rtmp module.
 RUN cd /tmp/nginx-${NGINX_VERSION} && \
